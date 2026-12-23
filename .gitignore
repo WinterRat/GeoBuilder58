@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+*.zip
+Geo58_*/
+Sample_*/
+.DS_Store
+Thumbs.db
