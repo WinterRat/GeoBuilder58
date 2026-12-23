@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 TaeYeong Kim
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Additional BC7 encodings. The first 16 standard two-subset patterns
 have fix-up texels 0 and 15. Each CTA compares 16 partitions x 4 parity pairs.
 """

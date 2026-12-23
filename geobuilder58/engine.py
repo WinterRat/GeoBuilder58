@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 TaeYeong Kim
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Geo58 geographic raster tiles and building mesh writer. Offline processing."""
 from .i18n import tr
 from pathlib import Path

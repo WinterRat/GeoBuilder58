@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 TaeYeong Kim
+# SPDX-License-Identifier: GPL-2.0-or-later
 """End-to-end equivalence on real CUDA. Exercises overlaps, padded windows, masks and eviction."""
 from pathlib import Path
 from tempfile import TemporaryDirectory

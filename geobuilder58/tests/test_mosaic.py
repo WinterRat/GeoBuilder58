@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 TaeYeong Kim
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Run from the plugin parent with QGIS Python. Synthetic files only."""
 from pathlib import Path
 from tempfile import TemporaryDirectory

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 TaeYeong Kim
+# SPDX-License-Identifier: GPL-2.0-or-later
 """CUDA hardware tests plus CPU fallback and strict-mode simulation."""
 from unittest.mock import patch
 from tempfile import TemporaryDirectory

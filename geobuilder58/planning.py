@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 TaeYeong Kim
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Geo58/2 layer planning. Counts are computed by row intervals, not by enumerating pixels."""
 from .i18n import tr
 from .engine import check,intersection,tile_count,span,rows

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 TaeYeong Kim
+# SPDX-License-Identifier: GPL-2.0-or-later
 from .i18n import tr
 from .engine import (Path, np, QgsGeometry, QgsRectangle, write_png, validate_png, tile_path, tile_count, rect, span, rows, render_pair, clip,
                     inputs, check, height, geom, mesh, Cancelled)

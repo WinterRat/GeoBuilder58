@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 TaeYeong Kim
+# SPDX-License-Identifier: GPL-2.0-or-later
 """QGIS dock, selection overlay and cancellable Geo58 export."""
 from .i18n import tr,LANGUAGES,DEFAULT,set_language,language
 from pathlib import Path

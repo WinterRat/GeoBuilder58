@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 TaeYeong Kim
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Geo58 GPU sidecars. DDS is authoritative for Geo58/3."""
 from .i18n import tr
 from collections import Counter

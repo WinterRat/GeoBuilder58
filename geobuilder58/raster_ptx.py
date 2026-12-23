@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 TaeYeong Kim
+# SPDX-License-Identifier: GPL-2.0-or-later
 """PTX 7.0 kernels for 512x512 geographic colour tiles. Driver JIT, no toolkit."""
 PTX=r"""
 .version 7.0

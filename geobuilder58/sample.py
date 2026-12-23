@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 TaeYeong Kim
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Synthetic data for local pipeline and UI tests. No downloaded imagery."""
 from .engine import Path, gdal, ogr, osr, rect, span, np
 from PIL import Image, ImageDraw

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 TaeYeong Kim
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Apply final DEM and ROI coverage after the ordered DEM seam commit."""
 import numpy as np
 import ctypes as ct

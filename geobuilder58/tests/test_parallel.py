@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 TaeYeong Kim
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Regression tests for topology, ETA, deterministic tiles and cancellation."""
 from datetime import datetime
 from pathlib import Path

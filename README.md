@@ -33,12 +33,13 @@ The plugin is developed for Windows x64. The Unreal Engine viewer is a separate 
 
 ## Installation
 
-1. Download this repository and find the `geobuilder58` folder.
-2. In QGIS, open **Settings → User Profiles → Open Active Profile Folder**.
-3. Copy `geobuilder58` into `python/plugins` inside that folder.
-4. Restart QGIS and enable **GeoBuilder 58** in **Plugins → Manage and Install Plugins**.
+1. Download `GeoBuilder58_QGIS_2.4.0.zip` from the [Releases page](https://github.com/WinterRat/GeoBuilder58/releases).
+2. In QGIS, open **Plugins → Manage and Install Plugins → Install from ZIP** and select the file.
+3. Restart QGIS if an earlier version was installed.
 
-To use **Install from ZIP** instead, compress the `geobuilder58` folder itself. GitHub's "Download ZIP" file has a different top-level folder and cannot be installed directly.
+Do not use GitHub's "Download ZIP" or the source archives of a release. Their folder layout does not match what QGIS expects.
+
+To install from source, copy the `geobuilder58` folder into `python/plugins` inside your QGIS profile folder (**Settings → User Profiles → Open Active Profile Folder**), restart QGIS and enable the plugin.
 
 ## Quick start
 
@@ -153,3 +154,9 @@ The 2.4 scheduler was tested on Linux with an emulated CUDA driver. WGS84 output
 ## Data credits
 
 The global preset downloads its sources from the original providers and stores the credits in the manifest: NASA Earth Observatory Blue Marble Next Generation, NOAA NCEI ETOPO 2022, and Natural Earth. No imagery or elevation data is included in this repository.
+
+## License
+
+Copyright (C) 2026 TaeYeong Kim
+
+GeoBuilder 58 is free software. You can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 2 of the License, or (at your option) any later version. It is distributed without any warranty. See [LICENSE](LICENSE) for details.

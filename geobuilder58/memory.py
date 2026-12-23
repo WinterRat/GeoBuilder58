@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 TaeYeong Kim
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Physical RAM snapshots and a scoped, process-wide GDAL block cache limit."""
 from .i18n import tr
 import sys

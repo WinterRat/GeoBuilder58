@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 TaeYeong Kim
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Interface language. English is the source text; other languages are JSON tables beside this file.
 
 A table maps the English source text to its translation. Missing entries stay in English.

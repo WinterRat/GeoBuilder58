@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 TaeYeong Kim
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Reprojection, manual field choice, bounded output and disjoint extent."""
 import tempfile
 from pathlib import Path

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 TaeYeong Kim
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Restartable Geo58 raster jobs. The journal lives outside the published DB."""
 from .i18n import tr
 import json,os,hashlib,sqlite3,re,time

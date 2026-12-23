@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 TaeYeong Kim
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Per-build worker CPU sets. Never change the QGIS process affinity."""
 from .i18n import tr
 import os

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 TaeYeong Kim
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Global preset B. Download only from the fixed upstream catalogue."""
 from .i18n import tr
 from pathlib import Path

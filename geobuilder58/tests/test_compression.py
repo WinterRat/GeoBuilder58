@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 TaeYeong Kim
+# SPDX-License-Identifier: GPL-2.0-or-later
 from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory

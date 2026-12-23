@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 TaeYeong Kim
+# SPDX-License-Identifier: GPL-2.0-or-later
 from tempfile import TemporaryDirectory
 from pathlib import Path
 from geobuilder58.memory import Cache,budget,MIB,gdal

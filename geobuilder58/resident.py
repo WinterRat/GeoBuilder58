@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 TaeYeong Kim
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Device-local raster cache and handoff. CUDA allocations belong to the job context."""
 from .i18n import tr
 from collections import OrderedDict,Counter

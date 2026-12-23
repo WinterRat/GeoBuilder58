@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 TaeYeong Kim
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Short per-build calibration. Only select among actual measured configurations."""
 from .i18n import tr
 import time,statistics

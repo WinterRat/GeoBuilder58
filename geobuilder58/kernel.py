@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 TaeYeong Kim
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Generate CUDA PTX at runtime without external compiler dependencies.
 One thread owns a complete BC7 block. Keep the lowest-error quantized fit.
 """

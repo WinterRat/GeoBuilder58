@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 TaeYeong Kim
+# SPDX-License-Identifier: GPL-2.0-or-later
 """English is the default. Every translation must match a source string and keep its placeholders."""
 import ast,json,re
 from collections import Counter

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 TaeYeong Kim
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Cheap proof that a tile is fully covered, so a CPU warp whose pixels are discarded can be skipped.
 
 Every answer is conservative. True means the warp would return only valid samples.

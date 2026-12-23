@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 TaeYeong Kim
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Small offline fixture for the same cube-free WGS84 world path."""
 from geobuilder58.world import *
 from geobuilder58.builder import build,verify

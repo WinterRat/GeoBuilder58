@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 TaeYeong Kim
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Automatic profile, coverage shortcuts, shared page cache and Web Mercator placement."""
 from pathlib import Path
 from tempfile import TemporaryDirectory

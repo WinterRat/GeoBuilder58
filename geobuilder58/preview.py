@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 TaeYeong Kim
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Overview VRTs reference the exported data, never the input rasters."""
 from .i18n import tr
 from .engine import span,rect,tile_path

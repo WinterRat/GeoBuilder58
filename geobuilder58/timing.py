@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 TaeYeong Kim
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Time display independent of Qt. All elapsed intervals use a monotonic clock."""
 from .i18n import tr
 from collections import deque

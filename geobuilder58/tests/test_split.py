@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 TaeYeong Kim
+# SPDX-License-Identifier: GPL-2.0-or-later
 from geobuilder58.engine import inspect,rect,gdal
 from geobuilder58.builder import build,verify
 from geobuilder58.planning import suggest,plan

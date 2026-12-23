@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 TaeYeong Kim
+# SPDX-License-Identifier: GPL-2.0-or-later
 """CUDA Driver API. A private context is pushed on the calling worker only during encoding."""
 from .i18n import tr
 import ctypes as ct
