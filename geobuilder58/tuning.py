@@ -16,12 +16,13 @@ def reserve(dev,c,backend):
         dev.api.MemGetInfo_v2(ptr(free),ptr(total))
     # Reserve space for outstanding jobs and a driver/display margin. Never prefill the cache.
     mib=free.value//1048576
+    share=c.get('_share',1)     # processes using this device
     depth=c.get('_depth') or 2*max(int(c.get('threads',1)),backend.batch if backend else 1)
     if target==-2:
         # Full use: 48 GB boards keep about 34 GiB of imagery resident, 12 GB boards about 7 GiB.
-        return max(0,min(mib*3//4,mib-1536-2*depth))
-    cap=max(0,mib-max(512,mib//5)-2*depth-4)
-    return min(cap, min(4096,mib//4) if target<0 else target)
+        return max(0,min(mib*3//4,mib-1536-2*depth*share))//share
+    cap=max(0,mib-max(512,mib//5)-(2*depth+4)*share)
+    return min(cap, min(4096,mib//4) if target<0 else target)//share
 
 def measure(c,bc,raster,batch,lanes,pixels):
     from .cuda_raster import Device

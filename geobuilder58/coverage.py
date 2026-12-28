@@ -34,6 +34,18 @@ ret;
 }
 """
 
+def settle(im,bounds,job,good,limit):
+    """Cut an image to its final coverage. Returns None when nothing is left of it."""
+    if im is None:return None
+    if hasattr(im,'addr'):
+        if apply(im,bounds,job,good,limit):return im
+        im.release()
+        return None
+    if limit:
+        adjacent=good[:-1,:-1]|good[1:,:-1]|good[:-1,1:]|good[1:,1:]
+        im[3,~adjacent.repeat(2,0).repeat(2,1)]=0
+    return im if im[3].any() else None
+
 def apply(ticket,bounds,job,good,limit):
     if not ticket.nonempty:return False
     a,b,r,t=rect(*job[:3])

@@ -8,7 +8,7 @@ from time import perf_counter,sleep
 import ctypes as ct
 import numpy as np
 from .cuda_bc7 import D,P,I,Z,ptr
-from .engine import check,gdal
+from .engine import check,gdal,native,check_stop
 
 MIB=1<<20
 PAGE=512
@@ -142,15 +142,11 @@ class Pages:
         width=W
         least=PAGE
         if ds.GetDriver().ShortName=='VRT' and j<0:
-            # Source blocks rarely line up with the mosaic grid. Larger pages share the cut blocks.
-            least=2*PAGE
-            bw=bh=PAGE
-            for name in (ds.GetFileList() or [])[1:2]:
-                try:src=gdal.Open(name)
-                except RuntimeError:src=None
-                if src:
-                    bw,bh=src.GetRasterBand(1).GetBlockSize()
-                    width=src.RasterXSize
+            # The image may be opened through a VRT that only adds overviews. Ask the original.
+            real=gdal.Open(str(key))
+            (bw,bh),width=native(real)
+            # Blocks of a mosaic rarely line up with its grid. Larger pages share the cut blocks.
+            if real.GetDriver().ShortName=='VRT':least=2*PAGE
         pw=ph=PAGE
         if bw>=width and width>PAGE and bh<=PAGE:
             # Strips hold full rows. Read whole rows once instead of once per page and thread.
@@ -230,6 +226,7 @@ class Pages:
         refs=self.device.local.refs
         with self.device.current():
             while todo:
+                check_stop()
                 own=None
                 with self.lock:
                     table=self.tables.setdefault(size,OrderedDict())
@@ -252,7 +249,7 @@ class Pages:
                         todo.remove(pos)
                 if own:self.load(ds,own[1],*own[0],min(pw,W-own[0][0]),min(ph,H-own[0][1]),j,nb)
             for _,page in held:
-                page.ready.wait()
+                while not page.ready.wait(.05):check_stop()
                 if not page.ok:return None
         return [(left,top,min(pw,W-left),min(ph,H-top),page.addr) for (left,top),page in held]
 
@@ -325,6 +322,7 @@ class Tiles:
         d=self.device
         pinned=True
         for wait in range(1000):
+            check_stop()
             with self.lock:
                 if self.free:return self.free.pop()
             try:addr=d.lanes.alloc(MIB)

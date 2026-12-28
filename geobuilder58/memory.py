@@ -52,6 +52,7 @@ def budget(request,ram,current):
 class Cache:
     def __init__(self,config):
         self.request=int(config.get('cacheMiB',-1))
+        self.cap=config.get("_cacheCap")
         self.peak=0
         self.current=0
 
@@ -60,13 +61,14 @@ class Cache:
         self.peak=max(self.current,self.peak)
 
     @contextmanager
-    def apply(self):
+    def apply(self,divisor=1):
         if not _LOCK.acquire(blocking=False):
             raise RuntimeError(tr('Another GeoBuilder raster task is running. Start again when it finishes.'))
         try:
             before=gdal.GetCacheMax()
             self.ram=physical()
-            self.limit=budget(self.request,self.ram,before)
+            self.limit=budget(self.request,self.ram,before)//divisor
+            if self.cap:self.limit=min(self.limit,self.cap)
             changed=before!=self.limit
             try:
                 if changed:

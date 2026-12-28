@@ -44,10 +44,16 @@ class ExportTask(QgsTask):
         self.result = None
         self.error = ''
         self.last = 0
+        from threading import Event
+        self.stopping=Event()
+
+    def cancel(self):
+        self.stopping.set()
+        super().cancel()
 
     def step(self, fraction, message):
         from .engine import Cancelled
-        if self.isCanceled():
+        if self.stopping.is_set() or self.isCanceled():
             raise Cancelled()
         if fraction>=1 or time.monotonic() - self.last > .12:
             self.last = time.monotonic()
@@ -55,6 +61,12 @@ class ExportTask(QgsTask):
             self.status.emit(message)
 
     def run(self):
+        from .engine import set_stop
+        set_stop(self.stopping)
+        try:return self._run()
+        finally:set_stop(None)
+
+    def _run(self):
         try:
             from .builder import build, verify, Cancelled
             from osgeo import gdal, ogr, osr
@@ -68,7 +80,7 @@ class ExportTask(QgsTask):
                     else:self.result = build(self.config, self.step)
             return True
         except Exception as exc:
-            if self.isCanceled():
+            if self.stopping.is_set() or self.isCanceled():
                 self.error = tr('The task was cancelled.')
             else:
                 self.error = str(exc) or type(exc).__name__
@@ -265,6 +277,7 @@ class Panel(QDockWidget):
         self.focusBand.setFillColor(QColor(230,70,129,45))
         self.focusBand.setWidth(2)
         self.job = None
+        self.saved_stop=None
         self.latest = None
         self.previous = None
         self.tool = BoxTool(self.canvas)
@@ -474,6 +487,18 @@ class Panel(QDockWidget):
         self.perf_info=note('')
         self.perf_info.setStyleSheet('background:#e7f2ff;color:#184263;border-radius:4px;padding:8px;')
         v.addWidget(self.perf_info)
+        self.processes=QSpinBox()
+        self.processes.setRange(0,8)
+        self.processes.setSpecialValueText(tr('Automatic'))
+        self.processes.setValue(QSettings().value('GeoBuilder58/processes',0,type=int))
+        self.processes.setToolTip(tr('Process DEM, combined and image levels in parallel. Automatic starts at 3,000 tiles per stage. Set 1 to disable.'))
+        self.processes.valueChanged.connect(self.format_ui)
+        v.addLayout(row(QLabel(tr('Worker processes')),(self.processes,1)))
+        self.auto_overviews=QCheckBox(tr('Build missing overviews automatically'))
+        self.auto_overviews.setChecked(QSettings().value('GeoBuilder58/autoOverviews',True,type=bool))
+        self.auto_overviews.setToolTip(tr('Large images without overviews make low levels very slow. Reduced copies are created first in the Geo58_overviews folder of the output folder and reused by later builds.\nSource files are not changed. You can delete the folder when you no longer need it.'))
+        self.auto_overviews.toggled.connect(self.schedule)
+        v.addWidget(self.auto_overviews)
         self.cores,self.threads=QSpinBox(),QSpinBox()
         self.cores.setRange(1,max(1,len(self.groups)))
         self.cores.setValue(QSettings().value('GeoBuilder58/cores',min(4,len(self.groups)),type=int))
@@ -481,7 +506,7 @@ class Panel(QDockWidget):
         self.core_info=note('')
         self.core_info.setToolTip(tr('Applies to tile processing only. QGIS, buildings and verification run separately.'))
         self.cores.setToolTip(tr('Upper limit of physical cores used for tiles.'))
-        self.threads.setToolTip(tr('Number of simultaneous worker threads. More threads use more memory and disk bandwidth.'))
+        self.threads.setToolTip(tr('Threads that read and resample tiles. GPU, file and PNG threads are added to this number. More threads use more memory and disk bandwidth.'))
         self.cores.valueChanged.connect(self.update_cpu)
         self.threads.valueChanged.connect(self.show_cpu)
         self.update_cpu()
@@ -556,7 +581,7 @@ class Panel(QDockWidget):
         self.png_threads.setSpecialValueText(tr('Automatic'))
         self.png_threads.setRange(0,max(0,self.threads.value()-1))
         self.png_threads.setValue(QSettings().value('GeoBuilder58/pngThreads',0,type=int))
-        self.png_threads.setToolTip(tr('Worker threads assigned to PNG. Automatic uses about half. A single thread runs everything in sequence.'))
+        self.png_threads.setToolTip(tr('Extra threads for writing PNG. Automatic adds half the worker thread count. With a single worker thread, everything runs in sequence.'))
         v.addLayout(row(QLabel(tr('PNG writer threads')),(self.png_threads,1)))
         self.fast_png=QCheckBox(tr('Fast PNG · lossless'))
         self.fast_png.setChecked(QSettings().value('GeoBuilder58/fastPNG',True,type=bool))
@@ -582,6 +607,11 @@ class Panel(QDockWidget):
         self.add_result = QCheckBox(tr('Add the result to the map when finished'))
         self.add_result.setChecked(True)
         v.addWidget(self.add_result)
+        self.preview_ids={}
+        self.close_preview=button(tr('Close result previews'),self.unload_results)
+        self.close_preview.setToolTip(tr('Removes only result layers opened by this panel. Files stay on disk.'))
+        self.close_preview.hide()
+        v.addWidget(self.close_preview)
         self.go = button(tr('Create DB'), self.start)
         self.go.setStyleSheet('QPushButton{background:#08796b;color:white;border:0;border-radius:5px;padding:6px;font-weight:bold;} QPushButton:disabled{background:#779791;}')
         v.addLayout(row((self.go,1),button(tr('Verify existing DB'),self.verify)))
@@ -603,6 +633,13 @@ class Panel(QDockWidget):
         foot.addWidget(self.status)
         foot.addWidget(self.bar)
         foot.addWidget(self.eta)
+        self.saved_actions=QWidget()
+        saved_row=QHBoxLayout(self.saved_actions)
+        saved_row.setContentsMargins(0,0,0,0)
+        saved_row.addWidget(button(tr('Resume saved build'),self.resume_saved))
+        saved_row.addWidget(button(tr('Clear status'),self.reset_status))
+        self.saved_actions.hide()
+        foot.addWidget(self.saved_actions)
         self.stop = button(tr('Cancel'),self.cancel)
         self.stop.setEnabled(False)
         self.open = button(tr('Result folder'),self.open_dir)
@@ -639,13 +676,14 @@ class Panel(QDockWidget):
         from .performance import label
         only=self.dds_only.isChecked() and not self.formats['None'].isChecked()
         bc7=self.formats['BC7'].isChecked() or self.formats['Hybrid'].isChecked()
-        self.perf_info.setText(tr('Automatic setup\n')+label(dict(rasterBackend=self.raster_mode.currentData(),ddsOnly=only,
+        self.perf_info.setText(tr('Automatic setup\n')+label(dict(processes=self.processes.value() if hasattr(self,'processes') else 0,rasterBackend=self.raster_mode.currentData(),ddsOnly=only,
             bc7Backend=self.backend.currentData() if bc7 else 'cpu')))
 
     def gpu_options(self):
         mode=self.vram_mode.currentData()
         return dict(vramMiB=self.vram.value() if mode==1 else mode,cudaStreams=self.cuda_streams.value(),
-                    autoTune=self.auto_tune.isChecked(),directGPU=self.direct_gpu.isChecked(),maxPerf=self.max_perf.isChecked())
+                    autoTune=self.auto_tune.isChecked(),directGPU=self.direct_gpu.isChecked(),maxPerf=self.max_perf.isChecked(),
+                    processes=self.processes.value())
 
     def probe_cuda(self,*args):
         from .cuda_bc7 import devices
@@ -948,7 +986,7 @@ class Panel(QDockWidget):
                  cacheMiB=self.cache_request(),fastPNG=self.fast_png.isChecked(),
                  **self.gpu_options(),tileBatch=self.batch_size.value(),pngThreads=self.png_threads.value(),resumeEnabled=self.resume_enabled.isChecked(),
                  ddsOnly=self.dds_only.isChecked() and not self.formats['None'].isChecked())
-        c.update(ilo=self.ilo.value(),ihi=self.ihi.value(),detail=list(self.detail),compression=next(k for k,radio in self.formats.items() if radio.isChecked()),
+        c.update(autoOverviews=self.auto_overviews.isChecked(),ilo=self.ilo.value(),ihi=self.ihi.value(),detail=list(self.detail),compression=next(k for k,radio in self.formats.items() if radio.isChecked()),
             rasterBackend=self.raster_mode.currentData(),bc7Backend=self.backend.currentData(),cudaDevice=self.cuda_device.currentData() or 0,
             quality=self.quality.currentText(),ueRoot=self.engine_path.text(),farZoom=self.far.value(),rules=list(self.rules),filter=self.filter.currentData())
         c.update(out=self.out.text().strip(),lo=self.lo.value(),hi=self.hi.value(),roi=roi,
@@ -1031,8 +1069,12 @@ class Panel(QDockWidget):
         if c['ddsOnly']:msg+=tr('\nEstimated DDS imagery {0} · no PNG',codec.human(inf['ddsBytes']))
         msg+=tr('\nEstimated space to reserve {0:,.2f} GiB · without buildings',inf['reserve']/2**30)
         if dense:msg+=tr('\nMore than 400 tiles at the highest level · inner grid hidden')
-        if 'overview' in inf['tips']:
-            msg+=tr('\n⚠ Imagery without overviews · low levels run on the CPU and are slow. Build overviews (pyramids) for the source to use the GPU.')
+        from .overviews import estimate
+        missing,size=estimate(inf['imagePyramids'],c['ilo'],b)
+        if missing and c['autoOverviews']:
+            msg+=tr('\nOverviews are built first · {0} image(s), up to {1} in the output folder, reused by later builds',missing,codec.human(size))
+        elif missing:
+            msg+=tr('\n⚠ {0} image(s) without suitable overviews · low levels run on the CPU and are very slow. Turn on automatic overviews.',missing)
         self.summary.setText(msg)
         return inf
 
@@ -1072,14 +1114,31 @@ class Panel(QDockWidget):
             QSettings().setValue('GeoBuilder58/pngThreads',c['pngThreads'])
             QSettings().setValue('GeoBuilder58/resumeEnabled',c['resumeEnabled'])
             QSettings().setValue('GeoBuilder58/fastPNG',c['fastPNG'])
+            QSettings().setValue('GeoBuilder58/autoOverviews',c['autoOverviews'])
             self.show_ram()
             self.submit(ExportTask(c))
         except Exception as exc:self.error(exc)
 
+    def reset_status(self):
+        if self.job is not None:return
+        self.saved_actions.hide()
+        self.status.setToolTip('')
+        self.status.setText(tr('Ready. Saved files are unchanged.'))
+        self.eta.hide()
+        self.bar.setValue(0)
+        self.open.setEnabled(False)
+        self.schedule()
+
+    def resume_saved(self):
+        if not self.job and self.saved_stop:self.start_saved(self.saved_stop)
+
     def resume_build(self):
         if self.job:return
         p,_=QFileDialog.getOpenFileName(self,tr('Select resume.json of the interrupted build'),self.out.text(),'Geo58 (resume.json)')
-        if not p:return
+        if p:self.start_saved(p)
+
+    def start_saved(self,p):
+        if self.job:return
         try:
             from .checkpoint import load_config
             c=load_config(p)
@@ -1095,6 +1154,8 @@ class Panel(QDockWidget):
         if p:self.submit(ExportTask({},Path(p).parent))
 
     def submit(self,task):
+        self.saved_actions.hide()
+        self.status.setToolTip('')
         self.job=task
         self.stop.setText(tr('Save and stop') if task.config.get('resumeEnabled') else tr('Cancel'))
         self.timer.stop()
@@ -1111,7 +1172,7 @@ class Panel(QDockWidget):
         QgsApplication.taskManager().addTask(task)
 
     def set_progress(self,value):
-        if self.job is None:return
+        if self.job is None or not self.stop.isEnabled():return
         self.estimate.update(value/100.)
         self.bar.setValue(min(99,int(value)))
         self.update_clock()
@@ -1128,7 +1189,21 @@ class Panel(QDockWidget):
         self.job=None
         self.form.setEnabled(True);self.sample.setEnabled(True)
         self.show_ram()
-        self.stop.setEnabled(False);self.schedule()
+        self.stop.setEnabled(False)
+        self.stop.setText(tr('Cancel'))
+        if not cancelled:self.schedule()
+        if cancelled and error:
+            self.bar.setValue(0)
+            if journal and Path(journal).is_file():
+                self.saved_stop=journal
+                self.latest=Path(journal).parent
+                self.open.setEnabled(True)
+                self.status.setToolTip(journal)
+                self.status.setText(tr('Stopped. Progress saved. You can resume or start another build.')+'\n'+self.latest.name)
+                self.saved_actions.show()
+            else:
+                self.status.setText(tr('Stopped. No new checkpoint was created.'))
+            return
         if error:
             if journal and Path(journal).is_file():
                 self.latest=Path(journal).parent
@@ -1156,6 +1231,11 @@ class Panel(QDockWidget):
         if not verify_only and 'performance' in m:
             perf=m['performance']
             text+=tr('\nRaster {0:.1f} tiles/s · peak cache {1:,.0f} MiB',perf['tilesPerSecond'],perf['cacheSampleMaxMiB'])
+            land=perf.get('terrainProcesses',{})
+            if land.get('requested'):
+                text+=tr('\nDEM workers {0}/{1} · replayed {2}',land['used'],land['requested'],land['replayed'])
+                if land.get('reason'):tip+='\n'+land['reason']
+            text+='\n'+' · '.join(f"{k} {v['tilesPerSecond']:.1f} tiles/s" for k,v in perf.get('stages',{}).items())
             ras=perf.get('imagery',{})
             devcache=ras.get('deviceCache',{})
             if devcache:
@@ -1168,9 +1248,15 @@ class Panel(QDockWidget):
             if perf.get('bc7',{}).get('directTiles'):
                 text+=tr('\nDirect GPU handoff {0:,} tiles · batch limit {1}',perf['bc7']['directTiles'],perf['bc7']['batchLimit']) 
             pipe=perf.get('pipeline',{})
+            views=perf.get('overviews') or {}
+            if views.get('built') or views.get('reused'):
+                text+=tr('\nOverviews · {0} built / {1} reused · {2} · {3:,.1f} s',views['built'],views['reused'],codec.human(views['bytes']),views['seconds'])
             mode_name=tr('Maximum performance') if perf.get('mode')=='maximum' else tr('Manual settings')
             text+=tr('\n{0} · {1} tile threads · {2} writer threads',mode_name,pipe.get('tileThreads',0),pipe.get('writeThreads',0))
             if devcache.get('readSeconds'):tip+=tr('\nSource reading and decoding, total {0:,.1f} s',devcache['readSeconds'])
+            many=perf.get('processes') or {}
+            if many.get('used',1)>1:text+=tr('\nWorker processes · {0}',many['used'])
+            if many.get('reason'):text+=tr('\n{0} of {1} worker processes failed · {2}',many['lost'] or many['started'],many['started'],many['reason'])
             if ras.get('requested','cpu')!='cpu':
                 text+=tr('\nCUDA composited {0:,} tiles · {1:,} with several sources',ras['cudaTiles'],ras['mosaicTiles'])
                 text+=tr('\nResampled windows · CUDA {0:,} / GDAL {1:,}',ras['lanczosSources'],ras['gdalSources'])
@@ -1209,6 +1295,8 @@ class Panel(QDockWidget):
                     layer=QgsRasterLayer(str(preview),tr('Global preset B · DDS Z2'),'gdal')
                     if not layer.isValid():raise ValueError(str(preview))
                     self.project.addMapLayer(layer)
+                    self.preview_ids[layer.id()]=layer.source()
+                    self.close_preview.show()
                 except Exception as exc:self.error(tr('The global DB was saved. Preview error · {0}',exc))
         if not verify_only and self.add_result.isChecked() and not m.get('worldPreset'):
             try:self.load_results()
@@ -1227,16 +1315,40 @@ class Panel(QDockWidget):
         for layer in result:
             self.project.addMapLayer(layer,False)
             group.addLayer(layer)
+            self.preview_ids[layer.id()]=layer.source()
+        self.close_preview.show()
         self.canvas.refresh()
+
+    def unload_results(self):
+        if self.job is not None:return
+        ids=[]
+        tree=self.project.layerTreeRoot()
+        groups=[]
+        for key,source in self.preview_ids.items():
+            layer=self.project.mapLayer(key)
+            if layer is None or layer.source()!=source:continue
+            node=tree.findLayer(key)
+            parent=node.parent() if node else None
+            if parent is not None and parent!=tree and parent.name()==Path(source).parent.name and parent not in groups:
+                groups.append(parent)
+            ids.append(key)
+        self.canvas.stopRendering()
+        if ids:self.project.removeMapLayers(ids)
+        for group in groups:
+            if not group.children() and group.parent():group.parent().removeChildNode(group)
+        self.preview_ids.clear()
+        self.close_preview.hide()
+        self.canvas.refresh()
+        self.status.setText(tr('Closed {0} result layers. Files are unchanged.',len(ids)))
 
     def open_dir(self):
         if self.latest:QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.latest)))
 
     def cancel(self):
-        if self.job:
-            self.job.cancel()
+        if self.job and self.stop.isEnabled():
             self.stop.setEnabled(False)
-            self.status.setText(tr('Cancels after the current work unit.'))
+            self.status.setText(tr('Stopping workers and releasing files…'))
+            self.job.cancel()
 
     def dispose(self):
         self.cancel()

@@ -136,6 +136,8 @@ def test_build(td,index):
             verify(folder,threads=8)
             p=m['performance']
             assert p['bc7']['directTiles']==m['imageCount'] and p['pipeline']['skippedDemWarps']>0
+            # Every chosen thread must be a tile worker, whatever else is running.
+            if 'threads' in opts:assert p['pipeline']['tileThreads']==opts['threads']
     # Interrupt on one setting, continue on the other.
     def stop(f,label):
         if f>.3:raise Cancelled()

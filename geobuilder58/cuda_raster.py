@@ -254,10 +254,13 @@ class Raster:
         return self
 
     def failure(self,exc):
+        from .engine import check_stop
+        check_stop()
         if self.mode=='cuda':raise RuntimeError(tr('CUDA image processing failed · ')+str(exc)) from exc
         self.fail=str(exc)[:200] or type(exc).__name__
 
     def __exit__(self,*_):
+        self.local=local()
         if self.gpu:self.gpu.close()
 
     def render(self,mosaic,bb,method,direct=False):
@@ -276,7 +279,9 @@ class Raster:
         skipped=[]
         layers=[]
         # Finish all disk reads and CPU warps first. The lane below is held for GPU work only.
+        from .engine import check_stop
         for path in mosaic.hits(bb):
+            check_stop()
             ds=mosaic.dataset(path)
             data=params=pages=None
             if method=='lanczos':
@@ -284,7 +289,7 @@ class Raster:
                     desc=self.local.info.get(path)
                     if desc is None:
                         try:desc=describe(ds)
-                        except Unsupported as exc:desc=exc
+                        except Unsupported as exc:desc=Unsupported(str(exc))
                         self.local.info[path]=desc
                     if isinstance(desc,Unsupported):raise desc
                     cached=bool(self.cache.limit)
@@ -325,3 +330,4 @@ class Raster:
         return dict(deviceCache=self.cache.snapshot() if self.cache else {},handoffPoolMiB=self.gpu.tiles.allocated if self.gpu else 0,requested=self.mode,device=self.gpu.name if self.gpu else '',fallback=self.fail,
                     streams=self.streams if self.gpu else 0,gdalReasons=dict(self.reasons),**{k:self.counts[k] for k in
                     ('cudaTiles','cpuTiles','lanczosSources','gdalSources','mosaicTiles','inputWindows')})
+

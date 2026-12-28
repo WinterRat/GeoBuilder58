@@ -1,5 +1,7 @@
 # GeoBuilder 58
 
+**Version 2.7.1** · [Download the QGIS plugin](https://github.com/WinterRat/GeoBuilder58/raw/refs/heads/main/dist/GeoBuilder58_QGIS_2.7.1.zip) · [한국어 설치 및 사용 안내](geobuilder58/README_KO.md)
+
 A QGIS plugin that turns GeoTIFF imagery and DEM / DTED elevation into a tiled terrain database for Unreal Engine 5.8.
 
 It mosaics any number of elevation and image files, resamples them into a shared WGS84 tile grid, compresses the imagery to GPU formats (BC1, BC3, BC7), and verifies every file it writes. Imagery can be resampled and compressed on an NVIDIA GPU. The CUDA driver is called directly, so no CUDA Toolkit, CuPy or compiler is needed.
@@ -33,13 +35,15 @@ The plugin is developed for Windows x64. The Unreal Engine viewer is a separate 
 
 ## Installation
 
-1. Download `GeoBuilder58_QGIS_2.4.0.zip` from the [Releases page](https://github.com/WinterRat/GeoBuilder58/releases).
+1. Download [GeoBuilder58_QGIS_2.7.1.zip](https://github.com/WinterRat/GeoBuilder58/raw/refs/heads/main/dist/GeoBuilder58_QGIS_2.7.1.zip) and keep it zipped.
 2. In QGIS, open **Plugins → Manage and Install Plugins → Install from ZIP** and select the file.
 3. Restart QGIS if an earlier version was installed.
 
 Do not use GitHub's "Download ZIP" or the source archives of a release. Their folder layout does not match what QGIS expects.
 
 To install from source, copy the `geobuilder58` folder into `python/plugins` inside your QGIS profile folder (**Settings → User Profiles → Open Active Profile Folder**), restart QGIS and enable the plugin.
+
+The SHA-256 checksum of the 2.7.1 installer is `83df9082ddd6d419fd7a8cacf1e9469ab5d29bbf41a4279dbef00cf78b4c98f6`.
 
 ## Quick start
 
@@ -54,6 +58,12 @@ For your own data:
 3. Choose the full common extent, the current map view, or a drawn rectangle.
 4. Choose a compression format. BC7 at Normal quality is a good default for high-resolution imagery.
 5. Check the estimated tile count and disk space, then click **Create DB**. Start with a small area.
+
+### Stop and resume a build
+
+Choose **Save and stop** and wait for the saved progress message. **Resume saved build** reopens the last checkpoint. After restarting QGIS, use **Resume an interrupted DB…** and select `resume.json` from the relevant `Geo58_resume_…` folder. Keep the inputs and the checkpoint folder in place.
+
+**Clear status** resets the panel and keeps the checkpoint. Use **Close result previews** to unload the result layers this panel added to QGIS before moving the output folder.
 
 ### Language
 
@@ -87,9 +97,13 @@ To add a language, copy `geobuilder58/i18n/ko.json`, translate the values, and a
 
 **Maximum performance** is on by default. It uses all logical cores (up to 32 tile threads with a GPU) and up to 75% of free VRAM for cached source pages. Turn it off to set each value yourself or to keep the PC responsive for other work.
 
-What matters most is usually the source data:
+**Worker processes** applies separately to terrain work (including paired imagery) and imagery-only work. Automatic mode considers multiple processes from 3,000 jobs per stage, subject to available RAM and thread count. Select 1 for a single process. Small builds can finish faster with a single process.
 
-- **Build overviews.** Without them, low levels read the full-resolution source and fall back to the CPU. The panel shows a warning when overviews are missing.
+The panel displays throughput by stage and system load during tile generation. The manifest records recent samples and coordinator wait times under `performance`. For paired tiles, each terrain and image output counts separately.
+
+Source layout also affects throughput.
+
+- **Build missing overviews automatically** creates reusable pyramids under `Geo58_overviews` in your output folder. You can also prepare overviews yourself with GDAL.
 
   ```
   gdaladdo -r average --config GDAL_NUM_THREADS ALL_CPUS image.vrt 2 4 8 16 32 64
@@ -125,24 +139,27 @@ Run tests with a Python that can import `osgeo` and `qgis`, from the repository 
 python -m geobuilder58.tests.test_pipeline
 python -m geobuilder58.tests.test_performance
 python -m geobuilder58.tests.test_language
+python -m geobuilder58.tests.test_v27
 ```
 
-Each file in `geobuilder58/tests` is a standalone script that uses synthetic data. GPU sections are skipped when no CUDA device is found.
+These tests use synthetic data and skip GPU sections when no CUDA device is found. On a CUDA workstation, run `python -m geobuilder58.tests.stop_smoke` in a separate QGIS Python process to exercise the stop, resume and preview controls.
 
 | Module | Role |
 | --- | --- |
 | `plugin.py`, `world_panel.py` | QGIS panel and dialogs |
 | `builder.py` | Build coordination, manifest and verification |
-| `workers.py`, `performance.py` | Worker pools and automatic sizing |
+| `workers.py`, `performance.py`, `cpu.py` | Worker pools, thread placement and automatic sizing |
+| `shards.py`, `worker.py`, `terrain_pool.py` | Multiprocess preparation and ordered terrain delivery |
+| `monitor.py`, `overviews.py` | Live diagnostics and image pyramids |
 | `engine.py`, `validity.py` | Raster reading, mosaics and coverage checks |
 | `cuda_raster.py`, `raster_ptx.py`, `resident.py` | GPU resampling and VRAM page cache |
 | `cuda_bc7.py`, `kernel.py`, `subsets.py` | GPU BC7 encoder |
 | `checkpoint.py` | Resume journal |
 | `world.py` | Global base DB |
 
-### Test status of 2.4
+### Tested configuration
 
-The 2.4 scheduler was tested on Linux with an emulated CUDA driver. WGS84 output matched 2.3 checksums in seven configurations. The GPU kernels are unchanged from 2.3. Speed on real GPUs has not been measured for this version yet, so reports are welcome.
+Version 2.7.1 was tested on Windows with QGIS 4.2.2 and an NVIDIA GeForce RTX 4070. Synthetic tests covered CPU and CUDA processing, cancellation, checkpoint reuse and recovery after a worker exited. Resumed builds produced the same tile checksums as uninterrupted builds with the same inputs and encoding settings.
 
 ## Known limitations
 

@@ -4,11 +4,11 @@
 from .i18n import tr
 import json,os,hashlib,sqlite3,re,time
 from pathlib import Path
-from .engine import gdal,check
+from .engine import gdal,check,check_stop
 from . import codec
 
 VERSION='Geo58-resume/1.9'
-EXCLUDE={'out','ueRoot','resumePath','resumeEnabled','cores','threads','pngThreads','tileBatch','cacheMiB','vramMiB','cudaStreams','autoTune','directGPU','_journal','maxPerf'}
+EXCLUDE={'out','ueRoot','resumePath','resumeEnabled','cores','threads','pngThreads','tileBatch','cacheMiB','vramMiB','cudaStreams','autoTune','directGPU','_journal','maxPerf','processes'}
 SIZES={'.f32':257*257*4,'.u8':257*257}
 
 
@@ -23,6 +23,7 @@ def fingerprint(value):
 def sources(a,i,c):
     files=set()
     for path in a.paths+i.paths:
+        check_stop()
         ds=gdal.Open(str(path),gdal.GA_ReadOnly)
         for f in (ds.GetFileList() or [path]):
             files.add(Path(f).resolve())
@@ -114,6 +115,7 @@ class Journal:
         return ident,self.root,self.final,max(0,reserve-saved_bytes)
 
     def read(self,job,digest):
+        check_stop()
         if not self.resume:return None
         z,x,y,terrain,photo=job
         row=self.db.execute('SELECT data FROM done WHERE z=? AND x=? AND y=?',job[:3]).fetchone()

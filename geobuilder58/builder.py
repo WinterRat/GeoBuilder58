@@ -1,8 +1,9 @@
 # SPDX-FileCopyrightText: 2026 TaeYeong Kim
 # SPDX-License-Identifier: GPL-2.0-or-later
 from .i18n import tr
+from .engine import check_stop
 from .engine import (Path, np, QgsGeometry, QgsRectangle, write_png, validate_png, tile_path, tile_count, rect, span, rows, render_pair, clip,
-                    inputs, check, height, geom, mesh, Cancelled)
+                    inputs, check, height, geom, mesh, Cancelled, gdal, native)
 from .planning import plan,jobs,validate_bc3
 from .workers import Pipeline
 from .checkpoint import Journal,sources
@@ -10,7 +11,7 @@ from .cuda_bc7 import Backend
 from .cuda_raster import Raster
 from .memory import Cache,MIB
 from . import codec
-import math, hashlib, json, struct, time, uuid, shutil, functools, sqlite3
+import math, hashlib, itertools, json, struct, time, uuid, shutil, functools, sqlite3
 from collections import Counter
 
 HEADER=struct.Struct('<4sHHI')
@@ -18,7 +19,9 @@ RECORD=struct.Struct('<qIB3xdddII4d')
 def digest(p):
     h=hashlib.sha256()
     with open(p,'rb') as f:
-        for chunk in iter(lambda:f.read(1024*1024),b''): h.update(chunk)
+        for chunk in iter(lambda:f.read(1024*1024),b''):
+            check_stop()
+            h.update(chunk)
     return h.hexdigest()
 
 def validate_bin(p):
@@ -174,6 +177,7 @@ class Seams:
 
 def build(c, progress=lambda *a:None):
     from .performance import apply as resolve
+    from .cpu import detect,selection
     origin,c=c,resolve(c)
     a,i,b,src,layer,conv,fields=inputs(c)
     has_shapes=layer is not None
@@ -183,13 +187,12 @@ def build(c, progress=lambda *a:None):
         check(split and 'compression' in c,tr('DDS-only output needs separate image levels and a compression setting.'))
     cfg=c if split else dict(c,ilo=c['lo'],ihi=c['hi'])
     pinfo=plan(cfg,boxes) if split else None
-    from .resident import Ticket
-    from .coverage import apply
+    from .coverage import settle
+    from .performance import processes,share
+    from .shards import Shards,chunks,merge
     from .tuning import select
     needed=bool(split and pinfo['formatCounts'].get('BC7'))
     runtime,profile=select(c,needed,progress)
-    backend=Backend(runtime,needed)
-    raster=Raster(runtime,backend)
     total=pinfo['tiles'] if split else tile_count(boxes,c)
     check(c.get('out','').strip(),tr('Select an output folder.'))
     out=Path(c['out']);out.mkdir(parents=True,exist_ok=True)
@@ -201,32 +204,62 @@ def build(c, progress=lambda *a:None):
     final=out/('Geo58_'+ident)
     db=None
     success=False
+    shards=None
+    monitor=None
+    land_pool=None
     try:
         if journal:
             ident,root,final,reserve=journal.open(c,a,i,ident,reserve)
             origin['_journal']=c['_journal']
         check(shutil.disk_usage(out).free>reserve,tr('Not enough free space for the estimated output. Reduce the area or the levels.'))
         if not journal:root.mkdir()
+        # Size independent image and ordered terrain stages separately.
+        apart=0
+        if split:
+            apart=sum(tile_count(boxes,dict(lo=z,hi=z)) for z in range(cfg['ilo'],cfg['ihi']+1) if not c['lo']<=z<=c['hi'])
+            if pinfo['focus'] and not c['lo']<=18<=c['hi']:apart+=pinfo['detailCount']
+        many=processes(c,apart)
+        terrain_n=min(processes(c,pinfo['terrainCount']),int(c.get('threads',1))) if split else 1
+        terrain_info=dict(used=1)
+
         seen=0; paired=0;stats=Counter(); checksums={};ranges=[]
         dc=ic=fc=base_count=0
         raster_end=.60 if has_shapes else .87
+        begin=0.
+        views={}
+        if c.get('autoOverviews') and split and not c.get('worldB'):
+            from .overviews import prepare
+            pools=c.get('_pools')
+            threads=max(1,int(c.get('threads',1)))
+            def overview_progress(done,text):
+                nonlocal begin
+                begin=.15
+                progress(begin*done,text)
+            with Cache(c).apply():
+                views=prepare(i,cfg['ilo'],b,out,threads,() if pools else selection(detect(),int(c.get('cores',threads)),threads),
+                              reserve,overview_progress)
         label=tr('Preparing raster work')
         cache=Cache(c)
+        from .monitor import Monitor
+        monitor=Monitor(c)
         started=time.monotonic()
         shown=0.
         def poll(force=False):
             # Formatting and signalling every tile would compete with the workers for the interpreter.
             nonlocal shown
+            check_stop()
             now=time.monotonic()
             if not force and now-shown<.05:return
             shown=now
             cache.sample()
             elapsed=now-started
-            speed=tr('{0:.1f} tiles/s',seen/elapsed) if elapsed>.2 and seen else tr('measuring speed')
-            progress(raster_end*seen/total,label+
-                     f'\n{speed} · GDAL {cache.current/MIB:,.0f} / {cache.limit/MIB:,.0f} MiB'+backend.status()+raster.status())
+            speed=tr('{0:.1f} tiles/s',(seen-reused)/elapsed) if elapsed>.2 and seen else tr('measuring speed')
+            progress(begin+(raster_end-begin)*seen/total,label+
+                     f'\n{speed} · GDAL {cache.current/MIB:,.0f} / {cache.limit/MIB:,.0f} MiB'+state()+monitor.text())
         markers={}
         reused=0
+        state=lambda:''
+        figures=[]
         def commit(completed):
             nonlocal seen,label,reused
             for (z,x,y,terrain,photo),hashes in completed:
@@ -235,91 +268,153 @@ def build(c, progress=lambda *a:None):
                     saved,meta=markers.pop(job)
                     if saved:reused+=int(terrain)+int(photo)
                     else:journal.add(job,hashes,meta)
+                if not journal or not saved:
+                    monitor.record((z,x,y,terrain,photo),int(terrain)+int(photo) if split else 1)
                 checksums.update(hashes)
                 seen+=int(terrain)+int(photo) if split else 1
                 label=tr('Terrain and imagery  {0:,} / {1:,}   ·   Z{2}',seen,total,z)
                 if reused:label+=tr(' · {0:,} reused',reused)
                 poll()
-        with backend, raster, cache.apply(), Pipeline(c,a,i,b,root,digest,backend,raster) as workers:
-            label=tr('Tile work 0 / {0:,} · {1} threads',total,workers.threads)
-            poll(True)
-            seams=Seams(root)
-            stream=jobs(cfg,boxes,pinfo or {'focus':[]})
-            lookup=(lambda job:journal.read(job,digest)) if journal and journal.resume else None
-            for job,result in workers.batches(stream,poll,lookup):
-                z,x,y,terrain,photo=job
-                if isinstance(result,dict):
-                    hashes,meta=result['cached']
-                    if meta['dem']:
-                        dc+=1
-                        seams.keep(z,x,y)
-                        ranges.append(meta['range'])
-                        paired+=meta['paired']
-                    if meta['image']:
-                        ic+=1
-                        if z==18:fc+=1
-                        if z==cfg['ihi']:base_count+=1
-                    stats.update(meta['stats'])
-                    markers[job]=(True,meta)
-                    workers.enqueue(job,None,hashes)
-                    commit(workers.collect(poll))
-                    continue
-                dem,im,has_image=result
-                if journal:
-                    prev_dc,prev_ic,prev_paired=dc,ic,paired
-                    prev_stats=stats.copy()
-                hashes={}
-                if terrain:
-                    # Only committed neighbours, left then top, in the same order as 1.3.
-                    seams.apply(z,x,y,dem)
-                good=np.isfinite(dem)
-                full=bool(good.all())
-                ground=None
-                if terrain:
-                    if not good.any() or not has_image:
-                        stats['skippedEmptyTiles']+=1
-                        if not split:im=None
-                    else:
-                        if not full:stats['partialOrEmptyDemTiles']+=1
-                        ranges.append((float(dem.min()),float(dem.max())) if full else (float(np.nanmin(dem)),float(np.nanmax(dem))))
-                        if z==c['hi']:
-                            shared=good[1:,:-1]&good[:-1,1:]
-                            if (shared&(good[:-1,:-1]|good[1:,1:])).any():paired+=1
-                        seams.keep(z,x,y,dem)
-                        ground=dem,good
-                        dc+=1
-                if isinstance(im,Ticket):
-                    if not apply(im,b,job,good,not full and (split or len(a.paths)>1)):
-                        im.release()
-                        im=None
-                        stats['skippedEmptyTiles']+=1
-                    else:
-                        ic+=1
-                        if z==18:fc+=1
-                        if z==cfg['ihi']:base_count+=1
-                elif im is not None:
-                    if not full and (split or len(a.paths)>1):
-                        adjacent=good[:-1,:-1]|good[1:,:-1]|good[:-1,1:]|good[1:,1:]
-                        im[3,~adjacent.repeat(2,0).repeat(2,1)]=0
-                    if not im[3].any():
-                        stats['skippedEmptyTiles']+=1
-                        im=None
-                    else:
-                        ic+=1
-                        if z==18:fc+=1
-                        if z==cfg['ihi']:base_count+=1
-                if journal:
-                    markers[job]=(False,dict(dem=dc>prev_dc,image=ic>prev_ic,paired=paired-prev_paired,
-                        range=ranges[-1] if dc>prev_dc else None,stats=dict(stats-prev_stats)))
-                workers.enqueue(job,im,hashes,ground)
-                commit(workers.collect(poll))
-            commit(workers.collect(poll,flush=True))
-            poll(True)
+        def raster_stage(stream,parallel=False):
+            nonlocal label,workers,state,dc,ic,fc,base_count,paired
+            backend=Backend(runtime,needed)
+            raster=Raster(runtime,backend)
+            state=lambda:backend.status()+raster.status()
+            with backend, raster, cache.apply(2 if parallel else 1), Pipeline(c,a,i,b,root,digest,backend,raster) as workers:
+                label=tr('Tile work 0 / {0:,} · {1} threads',total,workers.threads)
+                poll(True)
+                workers.observer=monitor
+                seams=Seams(root)
+                from .terrain_pool import stream as prepare_land
+                if parallel:
+                    state=lambda:tr(' · DEM workers {0}',terrain_n)+backend.status()+raster.status()
+                    batches=prepare_land(workers,stream,lookup,poll,c,terrain_n,cache,terrain_info,land_pool)
+                else:batches=workers.batches(stream,poll,lookup)
+                from contextlib import closing
+                with closing(batches):
+                    for job,result in batches:
+                        z,x,y,terrain,photo=job
+                        if isinstance(result,dict):
+                            hashes,meta=result['cached']
+                            if meta['dem']:
+                                dc+=1
+                                seams.keep(z,x,y)
+                                ranges.append(meta['range'])
+                                paired+=meta['paired']
+                            if meta['image']:
+                                ic+=1
+                                if z==18:fc+=1
+                                if z==cfg['ihi']:base_count+=1
+                            stats.update(meta['stats'])
+                            markers[job]=(True,meta)
+                            workers.enqueue(job,None,hashes)
+                            commit(workers.collect(poll))
+                            continue
+                        dem,im,has_image=result
+                        if journal:
+                            prev_dc,prev_ic,prev_paired=dc,ic,paired
+                            prev_stats=stats.copy()
+                        hashes={}
+                        if terrain:
+                            # Only committed neighbours, left then top, in the same order as 1.3.
+                            seams.apply(z,x,y,dem)
+                        good=np.isfinite(dem)
+                        full=bool(good.all())
+                        ground=None
+                        if terrain:
+                            if not good.any() or not has_image:
+                                stats['skippedEmptyTiles']+=1
+                                if not split:im=None
+                            else:
+                                if not full:stats['partialOrEmptyDemTiles']+=1
+                                ranges.append((float(dem.min()),float(dem.max())) if full else (float(np.nanmin(dem)),float(np.nanmax(dem))))
+                                if z==c['hi']:
+                                    shared=good[1:,:-1]&good[:-1,1:]
+                                    if (shared&(good[:-1,:-1]|good[1:,1:])).any():paired+=1
+                                seams.keep(z,x,y,dem)
+                                ground=dem,good
+                                dc+=1
+                        if im is not None:
+                            im=settle(im,b,job,good,not full and (split or len(a.paths)>1))
+                            if im is None:stats['skippedEmptyTiles']+=1
+                            else:
+                                ic+=1
+                                if z==18:fc+=1
+                                if z==cfg['ihi']:base_count+=1
+                        if journal:
+                            markers[job]=(False,dict(dem=dc>prev_dc,image=ic>prev_ic,paired=paired-prev_paired,
+                                range=ranges[-1] if dc>prev_dc else None,stats=dict(stats-prev_stats)))
+                        workers.enqueue(job,im,hashes,ground)
+                        commit(workers.collect(poll))
+                commit(workers.collect(poll,flush=True))
+                poll(True)
+            figures.append((dict(bc7=backend.stats(),imagery=raster.stats(),pipeline=workers.metrics(),workerSeconds=workers.seconds),False))
+
+        def shard_stage():
+            """Image-only levels in worker processes. Returns the jobs they could not finish."""
+            nonlocal state
+            state=lambda:tr(' · {0} processes',len(shards.active()))
+            def counted(z):
+                nonlocal ic,fc,base_count
+                ic+=1
+                if z==18:fc+=1
+                if z==cfg['ihi']:base_count+=1
+            def done(rows):
+                finished=[]
+                for job,hashes,blank in rows:
+                    if blank:stats['skippedEmptyTiles']+=1
+                    else:counted(job[0])
+                    if journal:markers[job]=(False,dict(dem=False,image=not blank,paired=0,range=None,stats=dict(skippedEmptyTiles=1) if blank else {}))
+                    finished.append((job,hashes))
+                commit(finished)
+            def pending():
+                for job in jobs(cfg,boxes,pinfo,'photo'):
+                    saved=lookup(job) if lookup else None
+                    if saved:
+                        hashes,meta=saved
+                        if meta['image']:counted(job[0])
+                        stats.update(meta['stats'])
+                        markers[job]=(True,meta)
+                        commit([(job,hashes)])
+                    else:yield job
+            striped=False
+            for path in i.paths:
+                (bw,bh),width=native(gdal.Open(str(path)))
+                striped=striped or (bw>=width>1024 and bh<=512)
+            spec=dict(bounds=b,root=str(root),mosaics=[a.state(),i.state()],bc7=needed)
+            configs=share(runtime,many,workers.cpus,cache.limit/MIB if cache.request!=-1 else 0)
+            rest=shards.run(configs,spec,chunks(pending(),striped,apart>=2048*many),done,poll)
+            for part in shards.stats:figures.append((part,True))
+            return rest
+
+        lookup=(lambda job:journal.read(job,digest)) if journal and journal.resume else None
+        workers=None
+        everything=pinfo or {'focus':[]}
+        first_key='DEM+IMG' if cfg['ilo']<=cfg['lo']<=cfg['ihi'] else 'DEM'
+        if cfg['ilo']<cfg['lo'] and terrain_n==1 and many==1:first_key='IMG'
+        monitor.stage(first_key)
+        if terrain_n>1:land_pool=Shards(terrain_n)
+        if many>1 or terrain_n>1:
+            raster_stage(jobs(cfg,boxes,everything,'terrain'),terrain_n>1)
+            if apart:monitor.stage('IMG')
+            if many>1:shards=Shards(many)
+            rest=shard_stage() if shards else jobs(cfg,boxes,everything,'photo')
+            first=next(rest,None)
+            if first:raster_stage(itertools.chain([first],rest))
+        else:raster_stage(jobs(cfg,boxes,everything))
+        total_figures=figures[0][0]
+        crowd=None
+        for part,together in figures[1:]:
+            if together:crowd=merge(crowd,part,True) if crowd else part
+            else:total_figures=merge(total_figures,part,False)
+        if crowd:total_figures=merge(total_figures,crowd,False)
         if journal:journal.db.commit()
         elapsed=max(.001,time.monotonic()-started)
-        performance=dict(mode='maximum' if c.get('maxPerf') else 'manual',sourceTips=sorted(i.tips),tuning=profile,pipeline=workers.metrics(),bc7=backend.stats(),imagery=raster.stats(),rasterSeconds=round(elapsed,3),tilesPerSecond=round((seen-reused)/elapsed,2),reusedTiles=reused,repairedJobs=journal.bad if journal else 0,
-                         workerSeconds={k:round(v,3) for k,v in workers.seconds.items()},
+        performance=dict(mode='maximum' if c.get('maxPerf') else 'manual',sourceTips=sorted(i.tips),overviews=views,tuning=profile,pipeline=total_figures['pipeline'],bc7=total_figures['bc7'],imagery=total_figures['imagery'],
+                         processes=dict(used=len(shards.stats),started=many,lost=shards.lost,reason=shards.reason) if shards else dict(used=1),rasterSeconds=round(elapsed,3),tilesPerSecond=round((seen-reused)/elapsed,2),reusedTiles=reused,repairedJobs=journal.bad if journal else 0,
+                         workerSeconds={k:round(v,3) for k,v in total_figures['workerSeconds'].items()},
                          **cache.stats())
+        performance.update(terrainProcesses=terrain_info,**monitor.finish())
         check(seen==total,tr('The number of processed tiles differs from the plan.'))
         if split:
             check(base_count,tr('The highest regular image level has no valid pixels.'))
@@ -431,6 +526,10 @@ def build(c, progress=lambda *a:None):
         success=True
         return final,m
     finally:
+        # Stop writers first. Windows cannot clean up files that another process has open.
+        if land_pool:land_pool.close()
+        if monitor:monitor.close()
+        if shards:shards.close(success)
         if db is not None: db.close()
         if journal:journal.close(success)
         elif root.exists() and root.resolve().parent==out.resolve() and root.name=='.partial_'+ident:

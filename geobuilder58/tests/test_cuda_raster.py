@@ -105,5 +105,8 @@ def test():
         a.opened.clear()
         mix.opened.clear()
         scene.opened.clear()
+        import gc
+        gc.collect()
         print('PASS CUDA Lanczos, masks, borders, mixed CRS, overlap order, fallback, BC7, cancel')
 if __name__=='__main__':test()
+

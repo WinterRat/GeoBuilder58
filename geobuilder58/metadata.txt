@@ -2,7 +2,7 @@
 name=GeoBuilder 58
 description=Builds verified Unreal Engine terrain tiles from GeoTIFF imagery and DEM or DTED elevation, with optional CUDA acceleration.
 about=Mosaics any number of DEM, DTED and orthoimage files into the Geo58 WGS84 tile format for Unreal Engine 5.8. Independent terrain and imagery levels, Z18 detail areas, BC1, BC3, BC7 and hybrid compression, CUDA Lanczos resampling and BC7 encoding with CPU fallback, automatic performance setup, resumable builds, checksum verification, optional building meshes, and a global base database with linked regions. An NVIDIA GPU is optional. The interface is available in English and Korean.
-version=2.4.0
+version=2.7.1
 qgisMinimumVersion=3.40
 qgisMaximumVersion=4.99
 supportsQt6=True
@@ -17,7 +17,18 @@ homepage=https://github.com/WinterRat/GeoBuilder58
 repository=https://github.com/WinterRat/GeoBuilder58
 tracker=https://github.com/WinterRat/GeoBuilder58/issues
 tags=dem,dted,raster,tiles,terrain,unreal engine,cuda,bc7
-changelog=2.4.0
+changelog=2.7.1
+    - Interrupt queued raster work, release file handles and resume from the last saved job
+    2.7.0
+    - Multiprocess DEM and paired tiles, ordered seams, concurrent CUDA imagery and bounded read-ahead
+    - Adaptive GDAL threads, hybrid CPU placement and live load and throughput diagnostics
+    2.6.0
+    - Builds image-only tiles in several worker processes, with automatic fallback to one process
+    2.5.0
+    - Builds missing overviews automatically, in parallel, without changing the source folder
+    2.4.1
+    - Manual mode uses the full worker thread count for tiles; GPU, file and PNG threads are added on top
+    2.4.0
     - Automatic maximum-performance setup for each PC
     - Disk reads no longer hold GPU streams
     - Shared VRAM page cache that follows the source block layout

@@ -104,3 +104,32 @@ def bind(cpus):
             raise ct.WinError(ct.get_last_error())
     elif sys.platform.startswith('linux'):
         os.sched_setaffinity(0,cpus)
+
+def classes(cpus=()):
+    """Windows heterogeneous efficiency classes, limited to the current affinity mask."""
+    if sys.platform!='win32':return (),()
+    import ctypes as ct
+    import struct
+    try:
+        fn=ct.WinDLL('kernel32').GetLogicalProcessorInformationEx
+        fn.argtypes=[ct.c_int,ct.c_void_p,ct.POINTER(ct.c_uint32)]
+        size=ct.c_uint32()
+        fn(0,None,ct.byref(size))
+        data=ct.create_string_buffer(size.value)
+        if not fn(0,data,ct.byref(size)):return (),()
+        allowed=set(cpus) or {i for group in detect() for i in group}
+        pos=0
+        levels={}
+        while pos<size.value:
+            rel,length=struct.unpack_from('<II',data,pos)
+            if length<40 or pos+length>size.value:return (),()
+            efficiency=data.raw[pos+9]
+            mask,group=struct.unpack_from('@PH',data,pos+32)
+            if group!=0:return (),()
+            for i in allowed:
+                if mask & (1<<i):levels[i]=efficiency
+            pos+=length
+        if len(set(levels.values()))<2:return (),()
+        top=max(levels.values())
+        return tuple(i for i in levels if levels[i]==top),tuple(i for i in levels if levels[i]!=top)
+    except (OSError,ValueError,AttributeError,struct.error):return (),()

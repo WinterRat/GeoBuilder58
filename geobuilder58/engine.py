@@ -3,12 +3,33 @@
 """Geo58 geographic raster tiles and building mesh writer. Offline processing."""
 from .i18n import tr
 from pathlib import Path
-import math, re
+import math, os, re
 import numpy as np
 from osgeo import gdal, ogr, osr
-from qgis.core import QgsGeometry, QgsRectangle, Qgis
+if os.environ.get('GEO58_WORKER'):
+    QgsGeometry=QgsRectangle=Qgis=None      # worker processes never touch buildings
+else:from qgis.core import QgsGeometry, QgsRectangle, Qgis
 
 class Cancelled(Exception): pass
+
+# Use a per-job event. Never call Qt or cancel another build from a GDAL worker.
+from threading import local
+_stop=local()
+def set_stop(event):
+    _stop.event=event
+
+def stop_event():
+    return getattr(_stop,'event',None)
+
+def check_stop():
+    event=stop_event()
+    if event is not None and event.is_set():raise Cancelled()
+
+def abortable():
+    event=stop_event()
+    if event is None:return {}
+    return dict(callback=lambda *_:int(not event.is_set()))
+
 
 def check(cond, msg):
     if not cond: raise ValueError(msg)
@@ -110,6 +131,19 @@ def rows(boxes,z):
             yield y,(x for left,right in runs for x in range(left,right+1))
 
 
+def native(ds):
+    """Block size and width of the file that holds the pixels, looking through a VRT."""
+    width=ds.RasterXSize
+    block=ds.GetRasterBand(1).GetBlockSize()
+    if ds.GetDriver().ShortName=='VRT':
+        for name in ds.GetFileList() or []:
+            if name.lower().endswith(('.vrt','.ovr','.xml')):continue
+            try:src=gdal.Open(name)
+            except RuntimeError:continue
+            if src:return src.GetRasterBand(1).GetBlockSize(),src.RasterXSize
+    return block,width
+
+
 class Mosaic:
     def __init__(self,files,dem):
         self.dem=dem
@@ -119,10 +153,13 @@ class Mosaic:
         self.sizes=[]
         self.opened={}
         self.tips=set()
+        self.proxy={}       # path -> VRT that adds overviews, see overviews.py
+        self.pyramids=[]    # step, size, coarsest reduction, bands and box of each file
         if isinstance(files,(str,Path)): files=[files]
         label='DEM' if dem else tr('Orthoimage')
         check(files, label+tr(' input is required.'))
         for file in files:
+            check_stop()
             path=Path(file).resolve()
             if path in self.paths: continue
             check(path.is_file(),tr('Check the input file. {0}',file))
@@ -145,10 +182,26 @@ class Mosaic:
             self.paths.append(path)
             self.boxes.append(b)
             self.sizes.append([ds.RasterXSize,ds.RasterYSize])
-            if not dem and max(self.sizes[-1])>4096 and not ds.GetRasterBand(1).GetOverviewCount():
-                self.tips.add('overview')
+            band=ds.GetRasterBand(1)
+            views=[band.GetOverview(k).XSize for k in range(band.GetOverviewCount())]
+            self.pyramids.append((step,(ds.RasterXSize,ds.RasterYSize),ds.RasterXSize/min(views,default=ds.RasterXSize),ds.RasterCount,b))
+            if not dem and max(self.sizes[-1])>4096 and not views:self.tips.add('overview')
+            band=None
             ds=None
         self.index=np.array(self.boxes)
+
+    def state(self):
+        """What a worker process needs. Inspecting every file again would delay it."""
+        return dict(dem=self.dem,paths=list(map(str,self.paths)),boxes=self.boxes,proxy={str(k):str(v) for k,v in self.proxy.items()})
+
+    @classmethod
+    def restore(cls,state):
+        new=cls.__new__(cls)
+        new.dem,new.boxes,new.opened=state['dem'],state['boxes'],{}
+        new.paths=list(map(Path,state['paths']))
+        new.proxy={Path(k):Path(v) for k,v in state['proxy'].items()}
+        new.index=np.array(new.boxes)
+        return new
 
     def hits(self,bb):
         """Paths intersecting a box, in overlay order."""
@@ -161,7 +214,7 @@ class Mosaic:
         if ds is None:
             if len(self.opened)>=48:
                 del self.opened[next(iter(self.opened))]
-            ds=gdal.Open(str(path),gdal.GA_ReadOnly)
+            ds=gdal.Open(str(self.proxy.get(path,path)),gdal.GA_ReadOnly)
             check(ds is not None,tr('Cannot open file · {0}',path))
         self.opened[path]=ds
         return ds
@@ -172,6 +225,7 @@ class Mosaic:
         query=(bb[0]-pad,bb[1]-pad,bb[2]+pad,bb[3]+pad)
         out=np.full((257,257),np.nan,'<f4') if self.dem else np.zeros((4,514,514),'u1')
         for path in self.hits(query):
+            check_stop()
             try:
                 ds=self.dataset(path)
                 if self.dem:
@@ -238,10 +292,12 @@ def warp(ds,b,size,dem=False,method='bilinear'):
         w,s,e,n=b
         dx=(e-w)/(size-1)*0.5; dy=(n-s)/(size-1)*0.5
         b=(w-dx,s-dy,e+dx,n+dy)
-    tmp=gdal.Warp('',ds,format='MEM',dstSRS='EPSG:4326',outputBounds=b,width=size,height=size,
+    check_stop()
+    tmp=gdal.Warp('',ds,**abortable(),format='MEM',dstSRS='EPSG:4326',outputBounds=b,width=size,height=size,
           srcBands=[1] if dem else ([1] if ds.RasterCount==1 else [1,2,3]),
           outputType=gdal.GDT_Float32 if dem else gdal.GDT_Byte,
           dstAlpha=True,resampleAlg=method,errorThreshold=0.0,
+          warpOptions=['NUM_THREADS='+ (gdal.GetThreadLocalConfigOption('GDAL_NUM_THREADS') or '1')],
           options=['-novshift'],overviewLevel='NONE' if dem else 'AUTO')
     check(tmp is not None,tr('GDAL reprojection failed.'))
     arr=tmp.ReadAsArray()
@@ -284,7 +340,7 @@ def inspect(c):
     return dict(**a.plan,fields=fields,tiles=tile_count(a.plan['boxes'],c),
                 features=layer.GetFeatureCount() if layer is not None else 0,
                 demBoxes=a.boxes,imageBoxes=i.boxes,demSteps=a.steps,imageSteps=i.steps,
-                demSize=a.sizes[0],imageSize=i.sizes[0],tips=sorted(i.tips))
+                demSize=a.sizes[0],imageSize=i.sizes[0],tips=sorted(i.tips),imagePyramids=i.pyramids)
 
 def number(value):
     m=re.fullmatch(r'\s*(\d+(?:[.,]\d+)?)\s*(m|meter|meters|ft|feet)?\s*',str(value),re.I)

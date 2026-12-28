@@ -18,8 +18,14 @@ from . import codec
 from .resident import Ticket
 
 
+from .engine import stop_event,set_stop,check_stop
+
 class Pipeline:
     def __init__(self,c,dem,image,bounds,root,digest,backend=None,raster=None):
+        from threading import Event
+        self.abort=Event()
+        self.parent_stop=stop_event()
+        self.observer=None
         self.world=c.get("worldB",False)
         self.raster=raster
         self.backend=backend
@@ -28,8 +34,14 @@ class Pipeline:
         pools=c.get('_pools')
         # The automatic mode leaves placement to the operating system, which also moves
         # work between P and E cores. Manual mode keeps the selected cores.
-        self.cpus=() if pools else selection(detect(),self.cores,self.threads)
-        self.serial=count()
+        self.cpus=tuple(c.get('_cpus',())) if pools else selection(detect(),self.cores,self.threads)
+        from .cpu import classes
+        self.fast,self.slow=classes(self.cpus)
+        self.budget=int(c.get('_budget',self.threads))
+        self.active=0
+        self.inner_busy=0
+        self.gdal_max=1
+        self.serial=count(c.get('_first',0))
         self.coverage=Coverage()
         self.method=c.get('filter','bilinear')
         self.policy=codec.policy(c if 'ilo' in c else {})
@@ -54,12 +66,15 @@ class Pipeline:
             self.tilers=self.threads
             self.depth=c['_depth']
         else:
-            self.png_threads=(min(self.threads-1,requested or max(1,self.threads//2))
-                              if self.png_level is not None else 0)
-            available=self.threads-self.png_threads
-            self.gpu_threads=min(backend.streams,max(0,available//2)) if backend and backend.gpu else 0
-            self.writers=min(4,available//4,available-self.gpu_threads-1) if self.gpu_threads and available>=6 else 0
-            self.tilers=available-self.gpu_threads-self.writers
+            # The chosen count is the number of tile workers, which carry the CPU load.
+            # GPU, file and PNG threads are added on top: taking them out of the count left
+            # only two or three of twelve threads reading. A single thread stays sequential.
+            solo=self.threads==1
+            self.png_threads=0 if solo or self.png_level is None else min(self.threads-1,requested or self.threads//2)
+            self.gpu_threads=backend.streams if backend and backend.gpu and not solo else 0
+            self.writers=min(8,self.threads//2) if self.gpu_threads and self.threads>=4 else 0
+            self.tilers=self.threads
+            self.depth=3*self.threads
         self.depth=max(self.depth,2*self.batch)
         self.group=[]
         self.peak=0
@@ -74,29 +89,42 @@ class Pipeline:
                       if self.gpu_threads else self.pool)
 
     def metrics(self):
-        return dict(batchLimit=self.batch,queueLimit=self.depth,peakQueued=self.peak,
+        return dict(gdalMax=self.gdal_max,performanceCPUs=len(self.fast),efficientCPUs=len(self.slow),
+                    batchLimit=self.batch,queueLimit=self.depth,peakQueued=self.peak,
                     tileThreads=self.tilers,writeThreads=self.writers,
                     encoderThreads=self.gpu_threads,pngThreads=self.png_threads,
                     skippedDemWarps=self.coverage.skipped['dem'],skippedImageWarps=self.coverage.skipped['image'])
 
     def __enter__(self):return self
-    def __exit__(self,*_):
-        self.pool.shutdown(wait=True,cancel_futures=True)
-        if self.png_pool is not self.pool:self.png_pool.shutdown(wait=True,cancel_futures=True)
-        if self.encoder is not self.pool:self.encoder.shutdown(wait=True,cancel_futures=True)
-        if self.writer:self.writer.shutdown(wait=True,cancel_futures=True)
+    def __exit__(self,kind,*_):
+        pools=list(dict.fromkeys(p for p in (self.pool,self.png_pool,self.encoder,self.writer) if p))
+        if kind is not None:
+            # Signal private workers on errors too, without marking a Qt task as cancelled.
+            self.abort.set()
+        for p in pools:p.shutdown(wait=False,cancel_futures=True)
+        for p in pools:p.shutdown(wait=True)
         self.group.clear()
         self.pending.clear()
         self.ready.clear()
 
+    def is_set(self):
+        return self.abort.is_set() or bool(self.parent_stop and self.parent_stop.is_set())
+
     def _init_thread(self):
+        set_stop(self)
+        check_stop()
         if hasattr(self.work,'dem'):return
         try:
-            if self.cpus:bind(self.cpus)
+            from threading import current_thread
+            io=current_thread().name.startswith(('Geo58Write','Geo58PNG'))
+            if self.slow and io:bind(self.slow)
+            elif self.fast and current_thread().name.startswith('Geo58BC7'):bind(self.fast)
+            elif self.fast and self.threads<=len(self.fast):bind(self.fast)
+            elif self.cpus:bind(self.cpus)
             else:spread(next(self.serial))
         except OSError as exc:
             raise RuntimeError(tr('Could not assign cores to the tile threads. {0}',exc)) from exc
-        # No shared GDAL datasets, global CPU changes or nested GDAL thread pools.
+        # Start with one decoder per reader. Adjust each warp independently.
         gdal.SetThreadLocalConfigOption('GDAL_NUM_THREADS','1')
         gdal.SetThreadLocalConfigOption('VRT_NUM_THREADS','1')
         self.work.dem=copy(self.dem)
@@ -111,7 +139,33 @@ class Pipeline:
             self.seconds[name]+=perf_counter()-start
         return result
 
+    def photo_only(self,job):
+        self._init_thread()
+        z,x,y=job[:3]
+        bb=rect(z,x,y)
+        direct=self.raster.direct and self.backend.gpu is not None and codec.at(self.policy,z,x,y)=='BC7'
+        im=self.raster.render(self.work.image,bb,self.method,direct)
+        if not isinstance(im,Ticket):clip(im,self.bounds,bb)
+        return im
+
     def _prepare(self,job):
+        self._init_thread()
+        with self.timing_lock:
+            self.active+=1
+            # At low occupancy let GDAL split a large warp. Limit nesting under load.
+            inner=max(1,min(4,self.budget//self.active,self.budget-self.inner_busy))
+            self.inner_busy+=inner
+            self.gdal_max=max(self.gdal_max,inner)
+        try:
+            gdal.SetThreadLocalConfigOption('GDAL_NUM_THREADS',str(inner))
+            return self._read(job)
+        finally:
+            with self.timing_lock:
+                self.active-=1
+                self.inner_busy-=inner
+            gdal.SetThreadLocalConfigOption('GDAL_NUM_THREADS','1')
+
+    def _read(self,job):
         self._init_thread()
         z,x,y,terrain,photo=job
         if self.world:
@@ -138,9 +192,7 @@ class Pipeline:
             im=None
             has_image=False
         if photo and self.raster and self.raster.mode!='cpu':
-            direct=self.raster.direct and self.backend.gpu is not None and codec.at(self.policy,z,x,y)=='BC7'
-            im=self.raster.render(i,bb,self.method,direct)
-            if not isinstance(im,Ticket):clip(im,self.bounds,bb)
+            im=self.photo_only(job)
         elif photo and (not terrain or self.method!='bilinear'):
             im=i.render(bb,self.method)[:,1:-1,1:-1]
             clip(im,self.bounds,bb)
@@ -194,16 +246,19 @@ class Pipeline:
         else:self._timed('dds',codec.encode,dds,im,fmt,self.policy['quality'],self.engine,self.backend)
         return {dds.relative_to(self.root).as_posix():self._timed('hash',self.digest,dds)}
 
-    @staticmethod
-    def result(future,poll):
-        while not wait((future,),timeout=.20).done:
-            poll()
+    def result(self,future,poll,stage='READ'):
+        check_stop()
+        if not future.done():
+            start=perf_counter()
+            while not wait((future,),timeout=.05).done:poll()
+            if self.observer:self.observer.blocked(stage,perf_counter()-start)
         return future.result()
 
     def batches(self,source,poll,lookup=None):
         source=iter(source)
         def fill():
             while len(self.pending)<self.depth:
+                check_stop()
                 job=next(source,None)
                 if job is None:break
                 saved=lookup(job) if lookup else None
@@ -253,6 +308,7 @@ class Pipeline:
             self.made.add(key)
 
     def enqueue(self,job,im,hashes,ground=None):
+        check_stop()
         tasks=[]
         if ground:
             self.directory('terrain',job)
@@ -286,6 +342,6 @@ class Pipeline:
             if any(f is None for f,_ in tasks):self.dispatch()
             self.ready.popleft()
             for f,index in tasks:
-                result=self.result(f,poll)
+                result=self.result(f,poll,'ENC/IO')
                 hashes.update(result if index is None else result[index])
             yield job,hashes

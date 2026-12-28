@@ -127,7 +127,14 @@ class Streams:
 
     @contextmanager
     def lease(self):
-        slot=self.available.get()
+        from queue import Empty
+        from .engine import check_stop
+        while True:
+            check_stop()
+            try:
+                slot=self.available.get(timeout=.05)
+                break
+            except Empty:pass
         try:
             self.api.CtxPushCurrent_v2(self.ctx)
             try:
@@ -271,6 +278,8 @@ class Backend:
             try:
                 payload=gpu.run_batch(images,q)
             except Exception as exc:
+                from .engine import check_stop
+                check_stop()
                 with self.lock:
                     self.gpu=None
                     self.fallback(exc)

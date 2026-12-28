@@ -82,6 +82,8 @@ This section is informative and readers can ignore it.
 | `tilesPerSecond`, `rasterSeconds` | Raster stage throughput and duration |
 | `pipeline` | Threads per stage, queue sizes, and the CPU warps that were skipped |
 | `imagery` | GPU and CPU tile counts, resampled windows, page cache statistics, and `gdalReasons` for CPU fallbacks |
+| `processes` | Worker processes that were started, finished or lost, and the last failure reason |
+| `overviews` | Images whose overviews were built or reused, with their size and duration. Empty when the option is off |
 | `bc7` | Requested encoder, device, tile counts per encoder, and the `fallback` reason |
 | `workerSeconds` | Time per stage, summed over all threads |
 

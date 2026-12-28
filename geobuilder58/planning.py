@@ -41,11 +41,13 @@ def plan(c,boxes):
     return dict(ddsBytes=dds,terrainCount=dt,imageCount=it+ft,detailCount=ft,tiles=dt+it+ft,focus=focus,
                 formatCounts=counts,gpuMemory=codec.memory(counts),reserve=dt*di+png+gpu)
 
-def jobs(c,boxes,p):
+def jobs(c,boxes,p,kind=None):
+    """All jobs in level and row order, or only levels with terrain or without it."""
     for z in range(min(c['lo'],c['ilo']),19):
         terrain=c['lo']<=z<=c['hi']
         imagery=c['ilo']<=z<=c['ihi'] or (z==18 and p['focus'])
         if not terrain and not imagery: continue
+        if kind and (kind=='terrain')!=terrain: continue
         for y,xs in rows(boxes if terrain or z<18 else p['focus'],z):
             for x in xs:
                 # Z18 is tile-aligned. A terrain Z18 export can extend beyond the image ROI.
