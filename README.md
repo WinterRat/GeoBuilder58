@@ -1,6 +1,6 @@
 # GeoBuilder 58
 
-**Version 2.8.0** · [Download the QGIS plugin](https://github.com/WinterRat/GeoBuilder58/raw/refs/heads/main/dist/GeoBuilder58_QGIS_2.8.0.zip) · [한국어 설치 및 사용 안내](geobuilder58/README_KO.md)
+**Version 3.0.0** · [Download the QGIS plugin](https://github.com/WinterRat/GeoBuilder58/raw/refs/heads/main/dist/GeoBuilder58_QGIS_3.0.0.zip) · [한국어 설치 및 사용 안내](geobuilder58/README_KO.md)
 
 A QGIS plugin that turns GeoTIFF imagery and DEM / DTED elevation into a tiled terrain database for Unreal Engine 5.8.
 
@@ -10,6 +10,8 @@ It mosaics any number of elevation and image files, resamples them into a shared
 
 ## Features
 
+- **Concurrent terrain and imagery.** With GPU Bottom-Up Pyramid enabled, both pipelines start on the selected overlap. Each shared level uses the matching terrain validity mask once its edges are aligned.
+- **Bottom-up imagery.** Four uncompressed child tiles produce a parent using alpha-weighted averaging. CUDA passes GPU pointers directly to the reducer and BC7 encoder. Z18 detail comes from the original imagery.
 - **Many-to-many inputs.** DEM and image files do not have to match in count, extent, resolution or CRS. Files lower in the list win where they overlap.
 - **Independent levels.** Separate zoom ranges for terrain and imagery (up to Z17), plus Z18 for areas you draw on the map.
 - **CUDA pipeline.** Lanczos resampling, mosaicking and BC7 encoding run on the GPU, with source pages cached in VRAM. CPU paths take over when a source or device is not supported.
@@ -35,7 +37,7 @@ The plugin is developed for Windows x64. The Unreal Engine viewer is a separate 
 
 ## Installation
 
-1. Download [GeoBuilder58_QGIS_2.8.0.zip](https://github.com/WinterRat/GeoBuilder58/raw/refs/heads/main/dist/GeoBuilder58_QGIS_2.8.0.zip) and keep it zipped.
+1. Download [GeoBuilder58_QGIS_3.0.0.zip](https://github.com/WinterRat/GeoBuilder58/raw/refs/heads/main/dist/GeoBuilder58_QGIS_3.0.0.zip) and keep it zipped.
 2. In QGIS, open **Plugins → Manage and Install Plugins → Install from ZIP** and select the file.
 3. Restart QGIS if an earlier version was installed.
 
@@ -43,9 +45,9 @@ Do not use GitHub's "Download ZIP" or the source archives of a release. Their fo
 
 To install from source, copy the `geobuilder58` folder into `python/plugins` inside your QGIS profile folder (**Settings → User Profiles → Open Active Profile Folder**), restart QGIS and enable the plugin.
 
-The SHA-256 checksum of the 2.8.0 installer is `3ba56d3ac5482fee96962d765c3fa4fa833b597746fe248ed8e525d61ea006bf`.
+The SHA-256 checksum of the 3.0.0 installer is `b4eee6771f00f0b45d0157244a6ab2776090532c4b302d494b85474cf27a6f29`.
 
-Previous installer · [GeoBuilder58_QGIS_2.7.1.zip](https://github.com/WinterRat/GeoBuilder58/raw/refs/heads/main/dist/GeoBuilder58_QGIS_2.7.1.zip)
+Previous installer · [GeoBuilder58_QGIS_2.8.0.zip](https://github.com/WinterRat/GeoBuilder58/raw/refs/heads/main/dist/GeoBuilder58_QGIS_2.8.0.zip)
 
 ## Quick start
 
@@ -107,7 +109,9 @@ On an RTX A6000 with at least 4 GiB each of available RAM and free VRAM, builds 
 
 ### Process count and source data
 
-**Worker processes** applies separately to terrain work (including paired imagery) and imagery-only work. Automatic mode considers multiple processes from 3,000 jobs per stage, subject to available RAM and thread count. Select 1 for a single process. Small builds can finish faster with a single process.
+**GPU Bottom-Up Pyramid** is enabled by default. At Z7–17, the plugin reads Z17 imagery and builds Z16 through Z7 as nearby children become available. The overview check uses the highest regular image level. Disable the option to resample each level independently. On resume, missing parents may require rebuilding raw children from source.
+
+In pyramid mode, **Worker processes** controls terrain workers. Imagery threads share one GPU context. The panel reports DEM and IMG counts with combined throughput. See `performance.pyramid` in the manifest for CUDA and CPU parent counts. Outside pyramid mode, process settings apply separately to terrain and image stages. Automatic mode considers multiple processes from 3,000 jobs per stage, subject to available RAM and thread count. Select 1 for a single process. Small builds can finish faster with a single process.
 
 The panel displays throughput by stage and system load during tile generation. The manifest records recent samples and coordinator wait times under `performance`. For paired tiles, each terrain and image output counts separately.
 
@@ -151,6 +155,8 @@ python -m geobuilder58.tests.test_performance
 python -m geobuilder58.tests.test_language
 python -m geobuilder58.tests.test_hardware
 python -m geobuilder58.tests.test_v27
+python -m geobuilder58.tests.test_pyramid
+python -m geobuilder58.tests.test_concurrent
 ```
 
 These tests use synthetic data and skip GPU sections when no CUDA device is found. On a CUDA workstation, run `python -m geobuilder58.tests.stop_smoke` in a separate QGIS Python process to exercise the stop, resume and preview controls.
@@ -171,7 +177,7 @@ These tests use synthetic data and skip GPU sections when no CUDA device is foun
 
 ### Tested configuration
 
-Version 2.8.0 was tested on Windows with QGIS 4.2.2 and a GeForce RTX 4070. Automatic and manual builds produced matching tile checksums on synthetic inputs. RTX A6000 selection and memory limits were tested using simulated device inventories. Performance on a physical RTX A6000 remains unverified.
+Version 3.0.0 was tested on Windows with QGIS 4.2.2 and a GeForce RTX 4070. Five synthetic comparisons against 2.9.0 matched all 693 output checksums. Tests also covered concurrent processing, Z7–18 CUDA output, cancellation and resume. RTX A6000 selection and memory limits were tested using simulated device inventories. Performance on a physical RTX A6000 remains unverified.
 
 Version 2.7.1 was tested on Windows with QGIS 4.2.2 and an NVIDIA GeForce RTX 4070. Synthetic tests covered CPU and CUDA processing, cancellation, checkpoint reuse and recovery after a worker exited. Resumed builds produced the same tile checksums as uninterrupted builds with the same inputs and encoding settings.
 

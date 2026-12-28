@@ -494,13 +494,19 @@ class Panel(QDockWidget):
         self.processes.setRange(0,8)
         self.processes.setSpecialValueText(tr('Automatic'))
         self.processes.setValue(QSettings().value('GeoBuilder58/processes',0,type=int))
-        self.processes.setToolTip(tr('Process DEM, combined and image levels in parallel. Automatic starts at 3,000 tiles per stage. Set 1 to disable.'))
+        self.processes.setToolTip(tr('Pyramid mode uses processes for DEM and threads for imagery. Automatic multiprocessing starts at 3,000 tiles per stage. Set 1 to disable.'))
         self.processes.valueChanged.connect(self.format_ui)
         v.addLayout(row(QLabel(tr('Worker processes')),(self.processes,1)))
         self.auto_overviews=QCheckBox(tr('Build missing overviews automatically'))
         self.auto_overviews.setChecked(QSettings().value('GeoBuilder58/autoOverviews',True,type=bool))
         self.auto_overviews.setToolTip(tr('Large images without overviews make low levels very slow. Reduced copies are created first in the Geo58_overviews folder of the output folder and reused by later builds.\nSource files are not changed. You can delete the folder when you no longer need it.'))
         self.auto_overviews.toggled.connect(self.schedule)
+        self.bottom_up=QCheckBox(tr('GPU Bottom-Up Pyramid · raw tile handoff'))
+        self.bottom_up.setChecked(QSettings().value('GeoBuilder58/bottomUp',True,type=bool))
+        self.bottom_up.setToolTip(tr('Build terrain and imagery concurrently. Shared levels use the matching DEM mask. CUDA merges four raw tiles using GPU pointers. Auto mode allows CPU fallback.'))
+        self.bottom_up.toggled.connect(self.schedule)
+        self.bottom_up.toggled.connect(self.perf_ui)
+        v.addWidget(self.bottom_up)
         v.addWidget(self.auto_overviews)
         self.cores,self.threads=QSpinBox(),QSpinBox()
         self.cores.setRange(1,max(1,len(self.groups)))
@@ -672,6 +678,9 @@ class Panel(QDockWidget):
         for widget in (self.threads,self.match,self.core_info,self.auto_tune,self.direct_gpu,self.cuda_streams,self.vram_mode):
             widget.setEnabled(not auto)
         self.vram.setEnabled(not auto and self.vram_mode.currentData()==1)
+        if self.bottom_up.isChecked():
+            self.direct_gpu.setChecked(True)
+            self.direct_gpu.setEnabled(False)
         self.perf_info.setVisible(auto)
         self.format_ui()
 
@@ -1011,6 +1020,7 @@ class Panel(QDockWidget):
                  cacheMiB=self.cache_request(),fastPNG=self.fast_png.isChecked(),
                  **self.gpu_options(),tileBatch=self.batch_size.value(),pngThreads=self.png_threads.value(),resumeEnabled=self.resume_enabled.isChecked(),
                  ddsOnly=self.dds_only.isChecked() and not self.formats['None'].isChecked())
+        if self.bottom_up.isChecked():c['bottomUp']=True
         c.update(autoOverviews=self.auto_overviews.isChecked(),ilo=self.ilo.value(),ihi=self.ihi.value(),detail=list(self.detail),compression=next(k for k,radio in self.formats.items() if radio.isChecked()),
             rasterBackend=self.raster_mode.currentData(),bc7Backend=self.backend.currentData(),cudaDevice=self.cuda_device.currentData() or 0,
             quality=self.quality.currentText(),ueRoot=self.engine_path.text(),farZoom=self.far.value(),rules=list(self.rules),filter=self.filter.currentData())
@@ -1095,7 +1105,7 @@ class Panel(QDockWidget):
         msg+=tr('\nEstimated space to reserve {0:,.2f} GiB · without buildings',inf['reserve']/2**30)
         if dense:msg+=tr('\nMore than 400 tiles at the highest level · inner grid hidden')
         from .overviews import estimate
-        missing,size=estimate(inf['imagePyramids'],c['ilo'],b)
+        missing,size=estimate(inf['imagePyramids'],c['ihi'] if c.get('bottomUp') else c['ilo'],b)
         if missing and c['autoOverviews']:
             msg+=tr('\nOverviews are built first · {0} image(s), up to {1} in the output folder, reused by later builds',missing,codec.human(size))
         elif missing:
@@ -1139,6 +1149,7 @@ class Panel(QDockWidget):
             QSettings().setValue('GeoBuilder58/pngThreads',c['pngThreads'])
             QSettings().setValue('GeoBuilder58/resumeEnabled',c['resumeEnabled'])
             QSettings().setValue('GeoBuilder58/fastPNG',c['fastPNG'])
+            QSettings().setValue('GeoBuilder58/bottomUp',bool(c.get('bottomUp')))
             QSettings().setValue('GeoBuilder58/autoOverviews',c['autoOverviews'])
             self.show_ram()
             self.submit(ExportTask(c))
@@ -1261,6 +1272,10 @@ class Panel(QDockWidget):
                 tip+='\n'+summary(perf['hardware'])
                 if perf['hardware']['profile']=='RTX A6000':
                     text+='\nRTX A6000 · '+tr('batch {0}, streams {1}',perf['hardware']['pools']['batch'],perf['hardware']['pools']['lanes'])
+            if perf.get('pyramid'):
+                py=perf['pyramid']
+                text+=tr('\nPyramid parents · CUDA {0:,} / CPU {1:,}',py['cudaParents'],py['cpuParents'])
+                if py.get('fallback'):tip+='\n'+py['fallback']
             land=perf.get('terrainProcesses',{})
             if land.get('requested'):
                 text+=tr('\nDEM workers {0}/{1} · replayed {2}',land['used'],land['requested'],land['replayed'])

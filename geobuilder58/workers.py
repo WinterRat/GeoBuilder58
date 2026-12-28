@@ -47,6 +47,7 @@ class Pipeline:
         self.policy=codec.policy(c if 'ilo' in c else {})
         self.legacy='compression' not in c
         self.engine=c.get('ueRoot','')
+        self.bottom=bool(c.get('bottomUp'))
         self.dem,self.image,self.bounds=dem,image,bounds
         self.root,self.digest=root,digest
         self.work=local()
@@ -76,6 +77,12 @@ class Pipeline:
             self.tilers=self.threads
             self.depth=3*self.threads
         self.depth=max(self.depth,2*self.batch)
+        self.land=None
+        if self.bottom and c.get('_concurrentLand'):
+            land_threads=max(1,self.threads//3)
+            self.tilers=max(1,self.threads-land_threads)
+            self.land=ThreadPoolExecutor(max_workers=land_threads,thread_name_prefix='Geo58DEM')
+            self.seconds['terrainRead']=0.
         self.group=[]
         self.peak=0
         self.made=set()
@@ -97,7 +104,7 @@ class Pipeline:
 
     def __enter__(self):return self
     def __exit__(self,kind,*_):
-        pools=list(dict.fromkeys(p for p in (self.pool,self.png_pool,self.encoder,self.writer) if p))
+        pools=list(dict.fromkeys(p for p in (self.pool,self.png_pool,self.encoder,self.writer,self.land) if p))
         if kind is not None:
             # Signal private workers on errors too, without marking a Qt task as cancelled.
             self.abort.set()
@@ -143,7 +150,7 @@ class Pipeline:
         self._init_thread()
         z,x,y=job[:3]
         bb=rect(z,x,y)
-        direct=self.raster.direct and self.backend.gpu is not None and codec.at(self.policy,z,x,y)=='BC7'
+        direct=self.raster.direct and (self.bottom or (self.backend.gpu is not None and codec.at(self.policy,z,x,y)=='BC7'))
         im=self.raster.render(self.work.image,bb,self.method,direct)
         if not isinstance(im,Ticket):clip(im,self.bounds,bb)
         return im
@@ -182,6 +189,9 @@ class Pipeline:
             clip(dem,self.bounds,bb,True)
             im=None
             has_image=self._touches(bb)
+        elif not terrain and self.bottom and self.raster and getattr(self,'shared_levels',None) and z in self.shared_levels:
+            # Same-level mask will be supplied by the seam coordinator.
+            dem,im,has_image=FLAT,None,False
         elif not terrain and self.coverage.heights(a,bb):
             dem,im,has_image=FLAT,None,False
         elif terrain:
@@ -315,7 +325,7 @@ class Pipeline:
             self.directory('valid',job)
             tasks.append(((self.writer or self.pool).submit(self._timed,'terrain',self._terrain,job,*ground),None))
         if im is not None:
-            if isinstance(im,Ticket) and not self.backend.gpu:
+            if isinstance(im,Ticket) and (not self.backend.gpu or codec.at(self.policy,*job[:3])!='BC7'):
                 ticket=im
                 im=ticket.host().transpose(2,0,1)
                 ticket.release()
@@ -327,6 +337,8 @@ class Pipeline:
             if fmt!='None':self.directory(codec.DIRS[fmt],job)
             if fmt=='BC7' and self.backend and (self.backend.gpu or isinstance(im,Ticket)):
                 tasks.append((None,None))
+                # Keep device batches homogeneous so CPU fallback tiles never force GPU staging.
+                if self.group and isinstance(im,Ticket)!=isinstance(self.group[0][1],Ticket):self.dispatch()
                 self.group.append((job,im,tasks))
                 if len(self.group)>=self.batch:self.dispatch()
             elif fmt!='None':tasks.append((self.pool.submit(self._dds,job,im,fmt),None))
@@ -345,3 +357,4 @@ class Pipeline:
                 result=self.result(f,poll,'ENC/IO')
                 hashes.update(result if index is None else result[index])
             yield job,hashes
+

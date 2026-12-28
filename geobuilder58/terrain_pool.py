@@ -77,6 +77,7 @@ def ordered(pool,pipe,source,lookup,poll,c,n,cache,info,shared,spec,depth):
     while any(not w.ready for w in pool.active()):receive()
     ahead=deque()
     serial=0
+    prime=hasattr(pipe,"shared_levels")
     while True:
         while len(ahead)<depth:
             check_stop()
@@ -93,6 +94,9 @@ def ordered(pool,pipe,source,lookup,poll,c,n,cache,info,shared,spec,depth):
                     photo=pipe.pool.submit(pipe._timed,'prepare',pipe.photo_only,job)
             ahead.append((serial,job,saved,w,photo))
             serial+=1
+        if prime:
+            prime=False
+            yield None  # Allow independent pyramid leaves to advance while DEM jobs run.
         if not ahead:break
         idx,job,saved,w,photo=ahead.popleft()
         if saved:

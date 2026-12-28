@@ -242,7 +242,7 @@ class Raster:
             try:
                 enc=self.backend.gpu if self.backend else None
                 self.gpu=Device(self.ordinal,enc.context if enc else None,self.streams)
-                self.direct=bool(enc and self.settings.get('directGPU',True))
+                self.direct=bool(self.settings.get('bottomUp') or (enc and self.settings.get('directGPU',True)))
                 from .tuning import reserve
                 readers=self.settings.get('_readers') or min(4,max(1,int(self.settings.get('threads',1))))
                 self.cache=self.gpu.cache(reserve(self.gpu,self.settings,self.backend),readers)

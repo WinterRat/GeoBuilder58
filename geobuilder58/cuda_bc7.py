@@ -197,7 +197,12 @@ class Encoder:
         api=self.api
         with self.lanes.lease() as b:
             packed=np.ctypeslib.as_array((ct.c_ubyte*(1048576*n)).from_address(b.upload.value)).reshape(n,512,512,4)
+            indirect=I(int(all(hasattr(a,'addr') for a in images)))
+            addresses=(ct.c_uint64*n).from_address(b.upload.value)
             for k,rgba in enumerate(images):
+                if indirect.value:
+                    addresses[k]=rgba.addr.value
+                    continue
                 if hasattr(rgba,'addr'):
                     api.MemcpyDtoDAsync_v2(D(b.src.value+k*1048576),rgba.addr,1048576,b.stream)
                     continue
@@ -206,8 +211,9 @@ class Encoder:
                 if rgba.flags.c_contiguous:packed[k]=rgba
                 else:
                     for channel in range(4):packed[k,:,:,channel]=rgba[:,:,channel]
-            args=(P*3)(ct.addressof(b.src),ct.addressof(b.dst),ct.addressof(level))
-            if not any(hasattr(a,'addr') for a in images):
+            args=(P*4)(ct.addressof(b.src),ct.addressof(b.dst),ct.addressof(level),ct.addressof(indirect))
+            if indirect.value:api.MemcpyHtoDAsync_v2(b.src,b.upload,8*n,b.stream)
+            elif not any(hasattr(a,'addr') for a in images):
                 api.MemcpyHtoDAsync_v2(b.src,b.upload,n*1048576,b.stream)
             else:
                 for k,a in enumerate(images):

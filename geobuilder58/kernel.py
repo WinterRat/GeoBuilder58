@@ -7,7 +7,7 @@ def source():
     code=['''.version 7.0
 .target sm_70
 .address_size 64
-.visible .entry encode(.param .u64 src, .param .u64 dst, .param .u32 level) {
+.visible .entry encode(.param .u64 src, .param .u64 dst, .param .u32 level, .param .u32 indirect) {
 .reg .pred p,q,flip,better;
 .reg .u64 a,b,offset,idx,bestidx,bits,bestbits,word;
 .reg .s32 tid,y,x,c,i,j,w,t,v,u,quality,iter,error,best,count;
@@ -17,8 +17,14 @@ ld.param.u64 b,[dst];
 .reg .u32 tileId;
 .reg .u64 tileOffset;
 mov.u32 tileId,%ctaid.y;
-mul.wide.u32 tileOffset,tileId,1048576;
+.reg .pred useTable;
+.reg .u32 tableFlag;
+ld.param.u32 tableFlag,[indirect];
+setp.ne.u32 useTable,tableFlag,0;
+selp.u32 tableFlag,8,1048576,useTable;
+mul.wide.u32 tileOffset,tileId,tableFlag;
 add.u64 a,a,tileOffset;
+@useTable ld.global.u64 a,[a];
 .reg .u32 tileCount;
 .reg .u64 scratch;
 mov.u32 tileCount,%nctaid.y;

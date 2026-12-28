@@ -61,7 +61,12 @@ class Journal:
         self.last=time.monotonic()
         self.recording=False
 
+    def key(self,job):
+        # Pyramid builds commit terrain and imagery separately, even at the same XYZ.
+        return (job[0]+(32 if self.bottom and job[4] else 0),job[1],job[2])
+
     def open(self,c,a,i,ident,reserve):
+        self.bottom=bool(c.get('bottomUp'))
         self.out=Path(c['out']).resolve()
         self.pol=codec.policy(c)
         resuming=bool(c.get('resumePath'))
@@ -118,7 +123,7 @@ class Journal:
         check_stop()
         if not self.resume:return None
         z,x,y,terrain,photo=job
-        row=self.db.execute('SELECT data FROM done WHERE z=? AND x=? AND y=?',job[:3]).fetchone()
+        row=self.db.execute('SELECT data FROM done WHERE z=? AND x=? AND y=?',self.key(job)).fetchone()
         if not row:return None
         try:
             hashes,meta=json.loads(row[0])
@@ -145,7 +150,7 @@ class Journal:
                 size+=codec.BYTES[fmt]+(148 if fmt=='BC7' else 128)
             else:size+=SIZES.get(ext) or (self.root/key).stat().st_size
         self.db.execute('INSERT OR REPLACE INTO done VALUES (?,?,?,?,?)',
-                        (*job[:3],json.dumps([hashes,meta],allow_nan=False),size))
+                        (*self.key(job),json.dumps([hashes,meta],allow_nan=False),size))
         self.new+=1
         if self.new%2048==0 or time.monotonic()-self.last>=2:
             self.db.commit()

@@ -7,7 +7,7 @@ def partitions():
     masks=(0xcccc,0x8888,0xeeee,0xecc8,0xc880,0xfeec,0xfec8,0xec80,
            0xc800,0xffec,0xfe80,0xe800,0xffe8,0xff00,0xfff0,0xf000)
     parts=['.const .align 4 .u32 masks[16]={'+','.join(map(str,masks))+'};',"""
-.visible .entry split(.param .u64 src2, .param .u64 dst2, .param .u32 level2){
+.visible .entry split(.param .u64 src2, .param .u64 dst2, .param .u32 level2, .param .u32 indirect){
 .reg .pred p,q,side,flip;
 .reg .s32 c,score,old,tid,lane,n,t,u,v,h,mask,bit,part,offset,par,anchor,lo,hi,idx,w,lum,mode,start,step;
 .reg .s32 low<3>,high<3>,raw<3>,delta<3>;
@@ -19,8 +19,14 @@ ld.param.u64 b,[dst2];
 .reg .u32 tileId;
 .reg .u64 tileOffset;
 mov.u32 tileId,%ctaid.y;
-mul.wide.u32 tileOffset,tileId,1048576;
+.reg .pred useTable;
+.reg .u32 tableFlag;
+ld.param.u32 tableFlag,[indirect];
+setp.ne.u32 useTable,tableFlag,0;
+selp.u32 tableFlag,8,1048576,useTable;
+mul.wide.u32 tileOffset,tileId,tableFlag;
 add.u64 a,a,tileOffset;
+@useTable ld.global.u64 a,[a];
 .reg .u32 tileCount;
 .reg .u64 scratch;
 mov.u32 tileCount,%nctaid.y;
