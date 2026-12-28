@@ -192,7 +192,12 @@ def build(c, progress=lambda *a:None):
     from .shards import Shards,chunks,merge
     from .tuning import select
     needed=bool(split and pinfo['formatCounts'].get('BC7'))
+    if c.get('_hardware'):
+        from .hardware import summary
+        progress(0,summary(c['_hardware']))
+        c['_workload']=pinfo['imageCount'] if split else 0
     runtime,profile=select(c,needed,progress)
+    if c.get('_hardware'):c=runtime
     total=pinfo['tiles'] if split else tile_count(boxes,c)
     check(c.get('out','').strip(),tr('Select an output folder.'))
     out=Path(c['out']);out.mkdir(parents=True,exist_ok=True)
@@ -415,6 +420,9 @@ def build(c, progress=lambda *a:None):
                          workerSeconds={k:round(v,3) for k,v in total_figures['workerSeconds'].items()},
                          **cache.stats())
         performance.update(terrainProcesses=terrain_info,**monitor.finish())
+        if c.get('_hardware'):
+            performance['hardware']=dict(c['_hardware'],pools=c['_pools'],cacheRequestMiB=c.get('cacheMiB',-1),
+                                         terrainWorkers=terrain_n,imageryWorkers=many)
         check(seen==total,tr('The number of processed tiles differs from the plan.'))
         if split:
             check(base_count,tr('The highest regular image level has no valid pixels.'))

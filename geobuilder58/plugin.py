@@ -475,6 +475,7 @@ class Panel(QDockWidget):
         self.filter.currentIndexChanged.connect(self.format_ui)
         self.backend.currentIndexChanged.connect(self.format_ui)
         self.cuda_device.currentIndexChanged.connect(self.schedule)
+        self.cuda_device.currentIndexChanged.connect(lambda *_:self.show_profile() if hasattr(self,'dds_only') else None)
         for opt in self.formats.values():opt.toggled.connect(self.format_ui)
         self.format_ui()
         v.addWidget(section(tr('04    CPU and memory')))
@@ -484,6 +485,8 @@ class Panel(QDockWidget):
         self.max_perf.setChecked(QSettings().value('GeoBuilder58/maxPerf',True,type=bool))
         self.max_perf.setToolTip(tr('Uses all logical cores and free VRAM. Turn off to set the values below yourself.\nTo keep the PC responsive for other work, turn this off and use fewer threads.'))
         v.addWidget(self.max_perf)
+        self.match_pc=button(tr('Detect hardware and apply automatic settings'),self.configure_pc)
+        v.addWidget(self.match_pc)
         self.perf_info=note('')
         self.perf_info.setStyleSheet('background:#e7f2ff;color:#184263;border-radius:4px;padding:8px;')
         v.addWidget(self.perf_info)
@@ -676,7 +679,14 @@ class Panel(QDockWidget):
         from .performance import label
         only=self.dds_only.isChecked() and not self.formats['None'].isChecked()
         bc7=self.formats['BC7'].isChecked() or self.formats['Hybrid'].isChecked()
-        self.perf_info.setText(tr('Automatic setup\n')+label(dict(processes=self.processes.value() if hasattr(self,'processes') else 0,rasterBackend=self.raster_mode.currentData(),ddsOnly=only,
+        from .hardware import cpu_info,summary,is_a6000
+        card=self.cuda_device.currentText()
+        detected=cpu_info()
+        info=summary(detected)+'\n'+card+'\n'
+        if card and (self.raster_mode.currentData()!='cpu' or (bc7 and self.backend.currentData()!='cpu')):
+            detected.update(gpu=card,estimate=True)
+        if is_a6000(card):info+=tr('RTX A6000 · Check free VRAM at build time and benchmark large imagery jobs.')+'\n'
+        self.perf_info.setText(info+tr('Initial estimate\n')+label(dict(_estimate=detected,processes=self.processes.value() if hasattr(self,'processes') else 0,rasterBackend=self.raster_mode.currentData(),ddsOnly=only,
             bc7Backend=self.backend.currentData() if bc7 else 'cpu')))
 
     def gpu_options(self):
@@ -685,14 +695,29 @@ class Panel(QDockWidget):
                     autoTune=self.auto_tune.isChecked(),directGPU=self.direct_gpu.isChecked(),maxPerf=self.max_perf.isChecked(),
                     processes=self.processes.value())
 
-    def probe_cuda(self,*args):
+    def configure_pc(self):
+        self.probe_cuda(prefer_card=True)
+        self.processes.setValue(0)
+        self.cache_mode.setCurrentIndex(0)
+        self.vram_mode.setCurrentIndex(0)
+        self.direct_gpu.setChecked(True)
+        self.raster_mode.setCurrentIndex(0)
+        self.backend.setCurrentIndex(0)
+        self.max_perf.setChecked(True)
+        self.perf_ui()
+        self.show_profile()
+
+    def probe_cuda(self,*args,prefer_card=False):
         from .cuda_bc7 import devices
         self.cuda_device.clear()
         try:
-            for n,name,major,minor in devices():
+            from .hardware import preferred
+            cards=devices()
+            for n,name,major,minor in cards:
                 self.cuda_device.addItem(f'{n} · {name} (SM {major}.{minor})',n)
             if not self.cuda_device.count():raise ValueError(tr('No supported GPU (SM 7.0 or later)'))
-            idx=self.cuda_device.findData(QSettings().value('GeoBuilder58/cudaDevice',0,type=int))
+            saved=None if prefer_card else QSettings().value('GeoBuilder58/cudaDevice',-1,type=int)
+            idx=self.cuda_device.findData(preferred(cards,saved)[0])
             self.cuda_device.setCurrentIndex(max(0,idx))
             self.cuda_info.setText(tr('CUDA device found · kernels are tested when a DB is created'))
         except Exception as exc:
@@ -1231,6 +1256,11 @@ class Panel(QDockWidget):
         if not verify_only and 'performance' in m:
             perf=m['performance']
             text+=tr('\nRaster {0:.1f} tiles/s · peak cache {1:,.0f} MiB',perf['tilesPerSecond'],perf['cacheSampleMaxMiB'])
+            if perf.get('hardware'):
+                from .hardware import summary
+                tip+='\n'+summary(perf['hardware'])
+                if perf['hardware']['profile']=='RTX A6000':
+                    text+='\nRTX A6000 · '+tr('batch {0}, streams {1}',perf['hardware']['pools']['batch'],perf['hardware']['pools']['lanes'])
             land=perf.get('terrainProcesses',{})
             if land.get('requested'):
                 text+=tr('\nDEM workers {0}/{1} · replayed {2}',land['used'],land['requested'],land['replayed'])

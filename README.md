@@ -1,6 +1,6 @@
 # GeoBuilder 58
 
-**Version 2.7.1** · [Download the QGIS plugin](https://github.com/WinterRat/GeoBuilder58/raw/refs/heads/main/dist/GeoBuilder58_QGIS_2.7.1.zip) · [한국어 설치 및 사용 안내](geobuilder58/README_KO.md)
+**Version 2.8.0** · [Download the QGIS plugin](https://github.com/WinterRat/GeoBuilder58/raw/refs/heads/main/dist/GeoBuilder58_QGIS_2.8.0.zip) · [한국어 설치 및 사용 안내](geobuilder58/README_KO.md)
 
 A QGIS plugin that turns GeoTIFF imagery and DEM / DTED elevation into a tiled terrain database for Unreal Engine 5.8.
 
@@ -35,7 +35,7 @@ The plugin is developed for Windows x64. The Unreal Engine viewer is a separate 
 
 ## Installation
 
-1. Download [GeoBuilder58_QGIS_2.7.1.zip](https://github.com/WinterRat/GeoBuilder58/raw/refs/heads/main/dist/GeoBuilder58_QGIS_2.7.1.zip) and keep it zipped.
+1. Download [GeoBuilder58_QGIS_2.8.0.zip](https://github.com/WinterRat/GeoBuilder58/raw/refs/heads/main/dist/GeoBuilder58_QGIS_2.8.0.zip) and keep it zipped.
 2. In QGIS, open **Plugins → Manage and Install Plugins → Install from ZIP** and select the file.
 3. Restart QGIS if an earlier version was installed.
 
@@ -43,7 +43,9 @@ Do not use GitHub's "Download ZIP" or the source archives of a release. Their fo
 
 To install from source, copy the `geobuilder58` folder into `python/plugins` inside your QGIS profile folder (**Settings → User Profiles → Open Active Profile Folder**), restart QGIS and enable the plugin.
 
-The SHA-256 checksum of the 2.7.1 installer is `83df9082ddd6d419fd7a8cacf1e9469ab5d29bbf41a4279dbef00cf78b4c98f6`.
+The SHA-256 checksum of the 2.8.0 installer is `3ba56d3ac5482fee96962d765c3fa4fa833b597746fe248ed8e525d61ea006bf`.
+
+Previous installer · [GeoBuilder58_QGIS_2.7.1.zip](https://github.com/WinterRat/GeoBuilder58/raw/refs/heads/main/dist/GeoBuilder58_QGIS_2.7.1.zip)
 
 ## Quick start
 
@@ -95,7 +97,15 @@ To add a language, copy `geobuilder58/i18n/ko.json`, translate the values, and a
 
 ## Performance
 
-**Maximum performance** is on by default. It uses all logical cores (up to 32 tile threads with a GPU) and up to 75% of free VRAM for cached source pages. Turn it off to set each value yourself or to keep the PC responsive for other work.
+**Maximum performance** is on by default. At build time, GeoBuilder checks CPU topology, available RAM and the selected CUDA device's free VRAM. It sizes the worker pools and can use up to 75% of free VRAM for source pages. Turn it off for manual control.
+
+### RTX A6000 setup
+
+On a new installation, GeoBuilder prefers an RTX A6000 when available. To replace settings saved on a previous installation, click **Detect hardware and apply automatic settings**. This rescans GPUs and resets process count, memory caches and processing backends to automatic. It keeps your inputs, output location and compression format.
+
+On an RTX A6000 with at least 4 GiB each of available RAM and free VRAM, builds with at least 512 imagery tiles and a GPU stage benchmark up to four batch and stream combinations. The fastest measured combination is reused for matching jobs in the same QGIS session. Check `performance.hardware` and `performance.tuning` in `manifest.json` for the applied settings and measurements.
+
+### Process count and source data
 
 **Worker processes** applies separately to terrain work (including paired imagery) and imagery-only work. Automatic mode considers multiple processes from 3,000 jobs per stage, subject to available RAM and thread count. Select 1 for a single process. Small builds can finish faster with a single process.
 
@@ -139,6 +149,7 @@ Run tests with a Python that can import `osgeo` and `qgis`, from the repository 
 python -m geobuilder58.tests.test_pipeline
 python -m geobuilder58.tests.test_performance
 python -m geobuilder58.tests.test_language
+python -m geobuilder58.tests.test_hardware
 python -m geobuilder58.tests.test_v27
 ```
 
@@ -148,6 +159,7 @@ These tests use synthetic data and skip GPU sections when no CUDA device is foun
 | --- | --- |
 | `plugin.py`, `world_panel.py` | QGIS panel and dialogs |
 | `builder.py` | Build coordination, manifest and verification |
+| `hardware.py`, `tuning.py` | CPU and GPU detection, memory budgets and CUDA benchmark selection |
 | `workers.py`, `performance.py`, `cpu.py` | Worker pools, thread placement and automatic sizing |
 | `shards.py`, `worker.py`, `terrain_pool.py` | Multiprocess preparation and ordered terrain delivery |
 | `monitor.py`, `overviews.py` | Live diagnostics and image pyramids |
@@ -158,6 +170,8 @@ These tests use synthetic data and skip GPU sections when no CUDA device is foun
 | `world.py` | Global base DB |
 
 ### Tested configuration
+
+Version 2.8.0 was tested on Windows with QGIS 4.2.2 and a GeForce RTX 4070. Automatic and manual builds produced matching tile checksums on synthetic inputs. RTX A6000 selection and memory limits were tested using simulated device inventories. Performance on a physical RTX A6000 remains unverified.
 
 Version 2.7.1 was tested on Windows with QGIS 4.2.2 and an NVIDIA GeForce RTX 4070. Synthetic tests covered CPU and CUDA processing, cancellation, checkpoint reuse and recovery after a worker exited. Resumed builds produced the same tile checksums as uninterrupted builds with the same inputs and encoding settings.
 

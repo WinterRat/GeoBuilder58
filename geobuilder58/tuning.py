@@ -64,6 +64,21 @@ def measure(c,bc,raster,batch,lanes,pixels):
         finally:
             if enc:enc.close()
 
+# Profiles are kept only in this QGIS process. Refresh the VRAM budget for each job.
+from copy import deepcopy
+from threading import Lock
+_trials={}
+_guard=Lock()
+
+def apply_trial(c,profile):
+    from .performance import attach
+    if 'streams' in profile:
+        p=dict(c['_pools'])
+        p.update(lanes=profile['streams'],encoders=profile['streams'],batch=profile['batch'])
+        c['tileBatch']=p['batch']
+        attach(c,p)
+    return c,profile
+
 def select(cfg,needed,progress):
     c=dict(cfg)
     bc=needed and c.get('bc7Backend','cpu')!='cpu'
@@ -74,7 +89,17 @@ def select(cfg,needed,progress):
     check(-2<=int(c.get('vramMiB',0))<=131072,tr('VRAM cache setting error'))
     if streams:c['_lanes']=streams
     profile=dict(enabled=False,requestedCacheMiB=c.get('vramMiB',0),trials=[])
-    if not (bc or raster) or not c.get('autoTune') or (streams and (batch or not bc)):return c,profile
+    hw=c.get('_hardware',{})
+    workstation=bool(hw.get('profile')=='RTX A6000' and hw.get('freeVRAMMiB',0)>=4096 and
+                     c.get('_workload',0)>=512 and (hw.get('availableMiB') or 0)>=4096)
+    if not (bc or raster) or not (c.get('autoTune') or workstation) or (streams and (batch or not bc)):return c,profile
+    if workstation:
+        cache_key=(hw['ordinal'],hw['gpu'],c['threads'],bc,raster,c.get('ddsOnly'),c.get('quality'),
+                   c['_lanes'],batch,c.get('filter'),hw['freeVRAMMiB']//8192)
+        with _guard:cached=deepcopy(_trials.get(cache_key))
+        if cached:
+            cached['cached']=True
+            return apply_trial(c,cached)
     profile['enabled']=True
     progress(0,tr('Measuring CPU tile preparation'))
     threads=max(1,int(c.get('threads',1)))
@@ -98,9 +123,15 @@ def select(cfg,needed,progress):
     if low:ceiling=1
     choices=[streams] if streams else [x for x in (1,2,4,8) if x<=ceiling]
     batches=[batch or 1] if batch or not bc or low else [1,4,8,16]
+    if workstation:
+        choices=[x for x in (1,2,4,8) if x<=min(ceiling,c['_lanes'])]
+        batches=sorted({min(batch,x) for x in (4,8,16)}) if bc else [1]
+        profile['cached']=False
     best=0
     for n in choices:
         for b in batches:
+            if workstation and bc and (n,b) not in {(1,batches[0]),(choices[-1],batches[-1]),
+                    (min(2,choices[-1]),min(8,batches[-1])),(min(4,choices[-1]),batches[-1])}:continue
             progress(0,tr('CUDA benchmark · batch of {0} · {1} streams',b,n))
             try:rate=measure(c,bc,raster,b,n,pixels)
             except Exception as exc:
@@ -119,4 +150,10 @@ def select(cfg,needed,progress):
         c['_lanes']=profile['streams']
         if bc:c['tileBatch']=profile['batch']
     else:profile['fallback']=tr('Benchmark failed · retrying the device with the previous settings')
+    if workstation:
+        if best:
+            with _guard:
+                if len(_trials)>32:_trials.clear()
+                _trials[cache_key]=deepcopy(profile)
+        return apply_trial(c,profile)
     return c,profile

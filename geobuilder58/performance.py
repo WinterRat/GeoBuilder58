@@ -28,10 +28,15 @@ def pools(c,tile):
 def apply(c):
     """Resolve the automatic mode into the private keys read by the pipeline."""
     if not c.get('maxPerf'):return c
-    p=profile(c)
-    c=dict(c,threads=p['tile'],cores=len(detect()),pngThreads=p['png'],tileBatch=p['batch'],cudaStreams=0,
+    from .hardware import inventory,plan,is_a6000
+    h=inventory(c)
+    p=plan(c,h)
+    h['profile']='RTX A6000' if is_a6000(h.get('gpu','')) else 'adaptive'
+    c=dict(c,_hardware=h,threads=p['tile'],cores=h.get('physicalCores') or 0,pngThreads=p['png'],tileBatch=p['batch'],cudaStreams=0,
            autoTune=False,directGPU=True)
     if c.get('vramMiB')!=0:c['vramMiB']=-2
+    if c.get('cacheMiB')==0 and h.get('availableMiB') and h['profile']=='RTX A6000':
+        c['cacheMiB']=max(256,min(24576,h['availableMiB']//5))
     return attach(c,p)
 
 
@@ -47,6 +52,10 @@ def processes(c,tiles,logical=None,ram=None):
     asked=int(c.get('processes',1))
     if asked==1 or c.get('worldB'):return 1
     if asked>1:return min(asked,8) if tiles>=16*asked else 1
+    hw=c.get('_hardware',{})
+    if hw:
+        logical=c['threads']
+        if hw.get('freeVRAMMiB',8192)<4096:return 1
     if tiles<3000:return 1      # shorter than the time the processes need to start
     logical=logical or os.cpu_count() or 4
     ram=ram or physical()
@@ -58,9 +67,13 @@ def processes(c,tiles,logical=None,ram=None):
 def share(c,n,cpus=(),cache=0,logical=None):
     """Settings for each of n processes. Together they use the threads of a single build."""
     total=min(logical or os.cpu_count() or 4,64) if c.get('maxPerf') else int(c.get('threads',1))
+    if c.get('_hardware'):total=c['threads']
     out=[]
     for k in range(n):
         p=pools(c,max(1,total//n+int(k<total%n)))
+        if c.get('_hardware'):
+            for key in ('lanes','encoders','readers'):
+                p[key]=min(p[key],max(1,(c['_pools'][key]+n-1)//n))
         streams=int(c.get('cudaStreams',0))
         if streams:p['lanes']=p['encoders']=max(1,-(-streams//n))
         if c.get('pngThreads') and p['png'] and not c.get('maxPerf'):p['png']=max(1,int(c['pngThreads'])//n)
@@ -77,7 +90,12 @@ def share(c,n,cpus=(),cache=0,logical=None):
 
 
 def label(c):
-    p=profile(c)
+    h=c.get('_estimate')
+    if h:
+        from .hardware import plan
+        p=plan(c,h)
+        c=dict(c,threads=p['tile'],_hardware=h)
+    else:p=profile(c)
     many=processes(dict(c,maxPerf=True),1<<30) if c.get('processes')!=1 else 1
     text=tr('Tile threads {0} · writer threads {1}',p['tile'],p['writers'])
     if p['png']:text+=f" · PNG {p['png']}"

@@ -90,7 +90,6 @@
   "Applies to tile processing only. QGIS, buildings and verification run separately.": "타일 처리 전용입니다. QGIS와 건물·검증 작업은 별도로 실행됩니다.",
   "Apply recommended levels": "추천 레벨 적용",
   "Automatic": "자동",
-  "Automatic setup\n": "자동 구성\n",
   "Automatic · CUDA first, CPU on failure": "자동 · CUDA 우선, 실패 시 CPU",
   "Automatic · CUDA first, GDAL fallback": "자동 · CUDA 우선, GDAL 대체",
   "Available: {0} cores / {1} threads": "사용 가능 {0}코어 / {1}스레드",
@@ -461,5 +460,11 @@
   "Stopped. No new checkpoint was created.": "중지 완료. 새 진행 기록은 생성되지 않았습니다.",
   "Close result previews": "결과 미리보기 닫기",
   "Removes only result layers opened by this panel. Files stay on disk.": "이 패널에서 연 결과 레이어만 지도에서 제거합니다. 저장 파일은 유지됩니다.",
-  "Closed {0} result layers. Files are unchanged.": "결과 레이어 {0}개를 닫았습니다. 저장 파일은 유지됩니다."
+  "Closed {0} result layers. Files are unchanged.": "결과 레이어 {0}개를 닫았습니다. 저장 파일은 유지됩니다.",
+  "Detect hardware and apply automatic settings": "사양 감지 및 자동 설정 적용",
+  "Initial estimate\n": "예상 설정\n",
+  "RTX A6000 · Check free VRAM at build time and benchmark large imagery jobs.": "RTX A6000 · 빌드 시작 시 여유 VRAM 확인 및 대규모 영상 작업 성능 측정",
+  "{0} cores / {1} threads": "{0}코어 / {1}스레드",
+  "VRAM {0:.1f}/{1:.1f} GiB free": "VRAM 여유 {0:.1f} / 전체 {1:.1f} GiB",
+  "batch {0}, streams {1}": "배치 {0}, 스트림 {1}"
 }
